@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { Component, ErrorInfo, ReactNode, useEffect, useState } from 'react';
 import {
   Play,
   Radio,
@@ -8,29 +8,34 @@ import {
   ShoppingCart,
   Coins,
   Crown,
-  Wifi,
-  BatteryFull,
-  Signal,
+  Maximize2,
+  X,
+  Gamepad2,
 } from 'lucide-react';
 import {
   CallRecord,
   CoinPackage,
+  DirectMessage,
   GiftItem,
   InboxThread,
+  LiveStreamItem,
+  MinimizedSession,
   NotificationItem,
+  RoomItem,
+  RoomRole,
   ScreenId,
   UserProfile,
   VideoPost,
   WalletTransaction,
 } from './types';
 import {
+  DEFAULT_AVATAR_SVG,
+  EMPTY_USER_PROFILE,
   INITIAL_CALL_HISTORY,
   INITIAL_NOTIFICATIONS,
   INITIAL_THREADS,
   INITIAL_TRANSACTIONS,
-  INITIAL_USER,
   INITIAL_VIDEOS,
-  PORTRAITS,
 } from './data/mockData';
 import { AppIconBadge, BottomNav } from './components/VidMateBrand';
 import { LoginScreen, RegisterScreen, SplashScreen } from './screens/AuthScreens';
@@ -39,10 +44,7 @@ import {
   DiscoverScreen,
   HomeFeedScreen,
 } from './screens/HomeAndDiscoverScreens';
-import {
-  GuestLiveScreen,
-  PkBattleScreen,
-} from './screens/LiveAndRoomsScreens';
+import { GuestLiveScreen } from './screens/LiveAndRoomsScreens';
 import { LiveVideoScreen } from './screens/LiveVideoModule';
 import { RoomsModuleScreen } from './screens/RoomsModule';
 import {
@@ -57,6 +59,89 @@ import {
   VipScreen,
   WalletScreen,
 } from './screens/CommerceAndSettingsScreens';
+import { GamesScreen } from './screens/GamesScreen';
+import {
+  registerPushMessaging,
+  subscribeFirebaseAuth,
+  testFirestoreConnection,
+} from './services/firebaseClient';
+import {
+  fetchRecentVideosFromFirestore,
+  fetchUserProfileFromFirestore,
+  publishVideoToFirestore,
+  saveFcmTokenToFirestore,
+  syncUserProfileToFirestore,
+} from './services/firebaseDataService';
+import {
+  clearBackendSessionToken,
+  createBackendSession,
+  fetchDevSandboxApi,
+  fetchInboxThreadsApi,
+  fetchOwnProfileApi,
+  fetchServerVideosApi,
+  fetchWalletApi,
+  leaveLiveStreamApi,
+  leaveRoomApi,
+  publishVideoApi,
+  seedDevSandboxApi,
+  ServerUserProfile,
+  setFirebaseIdToken,
+  spendWalletApi,
+  startDmThreadApi,
+  topupWalletApi,
+} from './services/permissionsApi';
+import { agoraService } from './services/agoraService';
+
+const TEST_ACCOUNT_EMAIL = 'appdeveloper2211@gmail.com';
+const TEST_ACCOUNT_COINS = 5_000_000;
+
+class AppErrorBoundary extends Component<
+  { children: ReactNode },
+  { hasError: boolean; message: string }
+> {
+  constructor(props: { children: ReactNode }) {
+    super(props);
+    this.state = { hasError: false, message: '' };
+  }
+
+  static getDerivedStateFromError(error: Error) {
+    return { hasError: true, message: error.message || 'Unexpected error' };
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error('AppErrorBoundary:', error, info);
+  }
+
+  render() {
+    if (this.state.hasError) {
+      let friendly = this.state.message;
+      try {
+        const parsed = JSON.parse(this.state.message) as { error?: string };
+        if (parsed?.error) friendly = parsed.error;
+      } catch {
+        // plain string error
+      }
+      return (
+        <div className="min-h-screen w-full bg-[#060204] text-white flex items-center justify-center p-6">
+          <div className="max-w-sm w-full vm-card-gold rounded-3xl p-6 text-center space-y-3">
+            <h1 className="text-base font-display font-bold text-[#FFE07D]">
+              Something went wrong
+            </h1>
+            <p className="text-xs text-zinc-300">{friendly}</p>
+            <button
+              type="button"
+              onClick={() => this.setState({ hasError: false, message: '' })}
+              className="px-5 py-2 rounded-full vm-gloss-red text-xs font-bold text-white"
+            >
+              Continue
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 const FEATURE_PILLS: {
   label: string;
@@ -67,6 +152,7 @@ const FEATURE_PILLS: {
   { label: 'Live Streaming', screen: 'live', icon: Radio },
   { label: 'Rooms & Chat', screen: 'rooms', icon: Users },
   { label: 'Guest Live', screen: 'guest', icon: UserPlus },
+  { label: 'Games', screen: 'games', icon: Gamepad2 },
   { label: 'Gifts & Effects', screen: 'gifts', icon: Gift },
   { label: 'Store', screen: 'store', icon: ShoppingCart },
   { label: 'Coins & Wallet', screen: 'wallet', icon: Coins },
@@ -81,7 +167,7 @@ const ALL_SCREEN_CHIPS: { id: ScreenId; label: string }[] = [
   { id: 'live', label: 'Live' },
   { id: 'guest', label: 'Guest Live' },
   { id: 'rooms', label: 'Rooms' },
-  { id: 'pk', label: 'PK Battle' },
+  { id: 'games', label: 'Games' },
   { id: 'discover', label: 'Discover' },
   { id: 'create', label: 'Create Video' },
   { id: 'inbox', label: 'Inbox' },
@@ -94,24 +180,99 @@ const ALL_SCREEN_CHIPS: { id: ScreenId; label: string }[] = [
   { id: 'settings', label: 'Settings' },
 ];
 
-export default function App() {
+const COUNTRY_META: Record<string, { name: string; flag: string }> = {
+  US: { name: 'Global / US', flag: '🌐' },
+  PK: { name: 'Pakistan', flag: '🇵🇰' },
+  AE: { name: 'UAE', flag: '🇦🇪' },
+  SA: { name: 'Saudi Arabia', flag: '🇸🇦' },
+  UK: { name: 'United Kingdom', flag: '🇬🇧' },
+};
+
+function mergeServerProfile(
+  base: UserProfile,
+  srv: Partial<ServerUserProfile> | null | undefined
+): UserProfile {
+  if (!srv) return base;
+  const code = srv.countryCode || base.countryCode || 'US';
+  const country = COUNTRY_META[code] || COUNTRY_META.US;
+  return {
+    ...base,
+    id: srv.id || base.id,
+    uid: srv.uid || base.uid,
+    name: srv.name || base.name,
+    handle: srv.handle || base.handle,
+    bio: srv.bio ?? base.bio,
+    avatar: srv.avatar || base.avatar || DEFAULT_AVATAR_SVG,
+    coverId: (srv.coverId as UserProfile['coverId']) || base.coverId,
+    customCoverUrl:
+      srv.customCoverUrl !== undefined
+        ? srv.customCoverUrl || undefined
+        : base.customCoverUrl,
+    countryCode: code,
+    countryName: country.name,
+    countryFlag: country.flag,
+    city: srv.city ?? base.city,
+    gender: srv.gender ?? base.gender,
+    birthday: srv.birthday ?? base.birthday,
+    vipLevel: typeof srv.vipLevel === 'number' ? srv.vipLevel : base.vipLevel,
+    level: typeof srv.level === 'number' ? srv.level : base.level,
+    followersCount:
+      typeof srv.followersCount === 'number' ? srv.followersCount : base.followersCount,
+    followersDisplay:
+      typeof srv.followersCount === 'number'
+        ? String(srv.followersCount)
+        : base.followersDisplay,
+    followingCount:
+      typeof srv.followingCount === 'number' ? srv.followingCount : base.followingCount,
+    videosCount: typeof srv.videosCount === 'number' ? srv.videosCount : base.videosCount,
+    visitorsCount:
+      typeof srv.visitorsCount === 'number' ? srv.visitorsCount : base.visitorsCount,
+    profilePoints:
+      typeof srv.profilePoints === 'number' ? srv.profilePoints : base.profilePoints,
+    verified: typeof srv.verified === 'boolean' ? srv.verified : base.verified,
+    nameUpdatedAt: srv.nameUpdatedAt ?? base.nameUpdatedAt,
+    handleUpdatedAt: srv.handleUpdatedAt ?? base.handleUpdatedAt,
+  };
+}
+
+function createLocalUserProfile(): UserProfile {
+  const generatedId = String(Math.floor(20000000 + Math.random() * 79999999));
+  return {
+    ...EMPTY_USER_PROFILE,
+    id: generatedId,
+    handle: `@user_${generatedId.slice(-5)}`,
+    avatar: DEFAULT_AVATAR_SVG,
+  };
+}
+
+function VidMateAppContent() {
   const [screen, setScreen] = useState<ScreenId>('splash');
+  const [immersiveActive, setImmersiveActive] = useState(false);
+
   const [coins, setCoins] = useState<number>(() => {
     try {
-      const saved = localStorage.getItem('vm_coins');
-      return saved ? Number(saved) : 52680;
+      const saved = localStorage.getItem('vm_coins_v2');
+      return saved ? Math.max(0, Number(saved)) : 0;
     } catch {
-      return 52680;
+      return 0;
     }
   });
+
   const [user, setUser] = useState<UserProfile>(() => {
     try {
-      const saved = localStorage.getItem('vm_user');
-      return saved ? { ...INITIAL_USER, ...JSON.parse(saved) } : INITIAL_USER;
+      const saved = localStorage.getItem('vm_user_v2');
+      if (saved) {
+        const parsed = JSON.parse(saved) as Partial<UserProfile>;
+        if (parsed && parsed.id && parsed.id !== '10293847') {
+          return { ...EMPTY_USER_PROFILE, ...parsed };
+        }
+      }
+      return createLocalUserProfile();
     } catch {
-      return INITIAL_USER;
+      return createLocalUserProfile();
     }
   });
+
   const [videos, setVideos] = useState<VideoPost[]>(INITIAL_VIDEOS);
   const [threads, setThreads] = useState<InboxThread[]>(INITIAL_THREADS);
   const [callHistory, setCallHistory] = useState<CallRecord[]>(INITIAL_CALL_HISTORY);
@@ -120,28 +281,356 @@ export default function App() {
   const [transactions, setTransactions] =
     useState<WalletTransaction[]>(INITIAL_TRANSACTIONS);
 
-  useEffect(() => {
-    try {
-      localStorage.setItem('vm_coins', String(coins));
-    } catch {
-      // ignore storage quota
-    }
-  }, [coins]);
+  // Minimized Live / Party Room floating mini-bar state
+  const [minimizedSession, setMinimizedSession] = useState<MinimizedSession | null>(null);
+  const [restoreRoomPayload, setRestoreRoomPayload] = useState<{
+    room: RoomItem;
+    role: RoomRole;
+  } | null>(null);
+  const [restoreLivePayload, setRestoreLivePayload] = useState<{
+    stream: LiveStreamItem;
+    isOwnBroadcast: boolean;
+  } | null>(null);
+
+  const [activeAccountEmail, setActiveAccountEmail] = useState<string | null>(null);
+  const isTestAccount = Boolean(
+    activeAccountEmail && activeAccountEmail.toLowerCase() === TEST_ACCOUNT_EMAIL
+  );
+
+  // Other-user Profile navigation & Inbox deep link
+  const [viewingProfileId, setViewingProfileId] = useState<string | null>(null);
+  const [initialInboxThreadId, setInitialInboxThreadId] = useState<string | null>(null);
+
+  // Isolated Dev/Test Sandbox State (strictly separated from real accounts & localStorage)
+  const [isSandboxSession, setIsSandboxSession] = useState(false);
+  const [sandboxAccounts, setSandboxAccounts] = useState<
+    Array<{ profile: ServerUserProfile; coins: number }>
+  >([]);
+  const [sandboxMessage, setSandboxMessage] = useState<string | null>(null);
+  const [sandboxBusy, setSandboxBusy] = useState(false);
+  const realSnapshotRef = React.useRef<{
+    user: UserProfile;
+    coins: number;
+    email: string | null;
+  } | null>(null);
 
   useEffect(() => {
+    if (isSandboxSession) return;
     try {
-      localStorage.setItem('vm_user', JSON.stringify(user));
+      const coinKey = user.uid ? `vm_coins_v2_${user.uid}` : 'vm_coins_v2';
+      localStorage.setItem(coinKey, String(coins));
     } catch {
       // ignore storage quota
     }
-  }, [user]);
+  }, [coins, user.uid, isSandboxSession]);
+
+  useEffect(() => {
+    if (isSandboxSession) return;
+    try {
+      localStorage.setItem('vm_user_v2', JSON.stringify(user));
+    } catch {
+      // ignore storage quota
+    }
+  }, [user, isSandboxSession]);
+
+  useEffect(() => {
+    void testFirestoreConnection();
+
+    // Hydrate backend session, own saved profile, sandbox list & server videos immediately
+    void (async () => {
+      await createBackendSession({
+        userId: user.id,
+        username: user.name,
+        avatar: user.avatar,
+        role: 'VIEWER',
+      }).catch(() => {});
+
+      const [ownSrvProfile, serverVideos, serverThreads, sandboxData] = await Promise.all([
+        fetchOwnProfileApi().catch(() => null),
+        fetchServerVideosApi(),
+        fetchInboxThreadsApi(),
+        fetchDevSandboxApi(),
+      ]);
+
+      if (ownSrvProfile && !ownSrvProfile.isTestSandbox) {
+        setUser((prev) => mergeServerProfile(prev, ownSrvProfile));
+      }
+      if (serverVideos.length > 0) {
+        setVideos(serverVideos);
+      }
+      if (serverThreads.length > 0) {
+        setThreads(serverThreads);
+      }
+      if (sandboxData.accounts.length > 0) {
+        setSandboxAccounts(sandboxData.accounts);
+      }
+    })();
+
+    const unsub = subscribeFirebaseAuth(async (fbUser) => {
+      if (!fbUser) {
+        setFirebaseIdToken(null);
+        setActiveAccountEmail(null);
+        return;
+      }
+      try {
+        const idToken = await fbUser.getIdToken();
+        setFirebaseIdToken(idToken);
+      } catch {
+        setFirebaseIdToken(null);
+      }
+
+      const fbEmail = (fbUser.email || '').trim().toLowerCase();
+      const isDevTestUser = fbEmail === TEST_ACCOUNT_EMAIL;
+      setIsSandboxSession(false);
+      setActiveAccountEmail(fbUser.email || null);
+
+      const sessionData = await createBackendSession({
+        userId: fbUser.uid,
+        username: fbUser.displayName || undefined,
+        avatar: fbUser.photoURL || undefined,
+        role: 'VIEWER',
+      }).catch(() => null);
+
+      const [ownSrvProfile, fsProfile, walletData] = await Promise.all([
+        fetchOwnProfileApi().catch(() => null),
+        fetchUserProfileFromFirestore(fbUser.uid).catch(() => null),
+        fetchWalletApi().catch(() => null),
+      ]);
+
+      setUser((prev) => {
+        // Use Firebase UID as authoritative profile id so backend PUT /api/profile/:id passes ownership
+        let merged: UserProfile = {
+          ...prev,
+          uid: fbUser.uid,
+          id: fbUser.uid,
+        };
+        if (fbUser.displayName && (!prev.name || prev.name === EMPTY_USER_PROFILE.name)) {
+          merged.name = fbUser.displayName;
+        }
+        if (fbUser.photoURL && (!prev.avatar || prev.avatar === DEFAULT_AVATAR_SVG)) {
+          merged.avatar = fbUser.photoURL;
+        }
+        if (sessionData?.profile) {
+          merged = mergeServerProfile(merged, sessionData.profile);
+        }
+        if (ownSrvProfile) {
+          merged = mergeServerProfile(merged, ownSrvProfile);
+        }
+        if (fsProfile) {
+          merged = mergeServerProfile(merged, {
+            name: fsProfile.name,
+            handle: fsProfile.handle,
+            bio: fsProfile.bio,
+            avatar: fsProfile.avatar,
+            coverId: fsProfile.coverId,
+            customCoverUrl: fsProfile.customCoverUrl,
+            countryCode: fsProfile.countryCode,
+            city: fsProfile.city,
+            gender: fsProfile.gender,
+            birthday: fsProfile.birthday,
+            vipLevel: fsProfile.vipLevel,
+            level: fsProfile.level,
+            followersCount: fsProfile.followersCount,
+            followingCount: fsProfile.followingCount,
+            videosCount: fsProfile.videosCount,
+            verified: fsProfile.verified,
+            nameUpdatedAt: fsProfile.nameUpdatedAt,
+            handleUpdatedAt: fsProfile.handleUpdatedAt,
+          });
+        }
+        return merged;
+      });
+      const userCoinKey = `vm_coins_v2_${fbUser.uid}`;
+      const seededKey = `vm_test_coins_seeded_${fbUser.uid}`;
+      let savedUserCoins = 0;
+      try {
+        savedUserCoins = Math.max(0, Number(localStorage.getItem(userCoinKey) || 0));
+      } catch {
+        savedUserCoins = 0;
+      }
+
+      if (isDevTestUser) {
+        const alreadySeeded = localStorage.getItem(seededKey) === '1';
+        const resolved = !alreadySeeded
+          ? Math.max(TEST_ACCOUNT_COINS, walletData?.coins || sessionData?.coins || 0)
+          : Math.max(savedUserCoins, walletData?.coins || 0);
+        setCoins(resolved);
+        try {
+          localStorage.setItem(seededKey, '1');
+          localStorage.setItem(userCoinKey, String(resolved));
+        } catch {
+          // ignore
+        }
+        if (!alreadySeeded) {
+          setTransactions((prev) => [
+            {
+              id: `tx-test-${Date.now()}`,
+              title: 'Test Account Grant (5,000,000 Coins)',
+              amount: TEST_ACCOUNT_COINS,
+              type: 'earn',
+              time: 'Just now',
+            },
+            ...prev,
+          ]);
+        }
+      } else {
+        setCoins(Math.max(savedUserCoins, walletData?.coins || 0));
+      }
+
+      const recent = await fetchRecentVideosFromFirestore();
+      if (recent.length > 0) {
+        setVideos((prev) => {
+          const existingIds = new Set(prev.map((v) => v.id));
+          const merged = recent.filter((r) => !existingIds.has(r.id));
+          return merged.length > 0 ? [...merged, ...prev] : prev;
+        });
+      }
+
+      const fcmToken = await registerPushMessaging((title, body) => {
+        setNotifications((prev) => [
+          {
+            id: `push-${Date.now()}`,
+            type: 'system',
+            actor: title,
+            text: body,
+            time: 'Just now',
+            unread: true,
+          },
+          ...prev,
+        ]);
+      });
+      if (fcmToken) {
+        void saveFcmTokenToFirestore(fcmToken);
+      }
+    });
+
+    return () => unsub();
+  }, []);
+
+  useEffect(() => {
+    if (screen !== 'live' && screen !== 'rooms') {
+      setImmersiveActive(false);
+    }
+  }, [screen]);
+
+  const navigateTopLevel = (nextScreen: ScreenId) => {
+    if (nextScreen === 'profile') {
+      setViewingProfileId(null);
+    }
+    setScreen(nextScreen);
+  };
+
+  const openUserProfile = (targetUserId: string) => {
+    if (
+      !targetUserId ||
+      targetUserId === user.id ||
+      (Boolean(user.uid) && targetUserId === user.uid)
+    ) {
+      setViewingProfileId(null);
+    } else {
+      setViewingProfileId(targetUserId);
+    }
+    setScreen('profile');
+  };
+
+  const handleEnterSandboxTest = async (sandboxTestId: string) => {
+    setSandboxBusy(true);
+    setSandboxMessage(null);
+    try {
+      await agoraService.leaveAudioRoom().catch(() => {});
+      await agoraService.leaveVideoLive().catch(() => {});
+      setMinimizedSession(null);
+
+      if (!isSandboxSession) {
+        realSnapshotRef.current = {
+          user,
+          coins,
+          email: activeAccountEmail,
+        };
+      }
+
+      const res = await createBackendSession({
+        sandboxTestId,
+        role: sandboxTestId === 'test_host_01' ? 'HOST' : 'VIEWER',
+      });
+
+      setIsSandboxSession(true);
+      setActiveAccountEmail(null);
+      setUser(
+        mergeServerProfile(
+          {
+            ...EMPTY_USER_PROFILE,
+            id: res.userId,
+            name: res.username,
+            handle: `@${res.userId}`,
+            avatar: DEFAULT_AVATAR_SVG,
+          },
+          res.profile
+        )
+      );
+      setCoins(res.coins ?? 0);
+      setViewingProfileId(null);
+      if (screen === 'login' || screen === 'register' || screen === 'splash') {
+        setScreen('rooms');
+      }
+      setSandboxMessage(`Active Sandbox: ${res.username} (${res.userId})`);
+    } catch {
+      setSandboxMessage('Could not switch sandbox test ID.');
+    } finally {
+      setSandboxBusy(false);
+    }
+  };
+
+  const handleExitSandbox = async () => {
+    setSandboxBusy(true);
+    try {
+      await agoraService.leaveAudioRoom().catch(() => {});
+      await agoraService.leaveVideoLive().catch(() => {});
+      setMinimizedSession(null);
+
+      const snap = realSnapshotRef.current;
+      const restoredUser = snap?.user || createLocalUserProfile();
+      const restoredCoins = snap?.coins ?? 0;
+      setIsSandboxSession(false);
+      setActiveAccountEmail(snap?.email || null);
+      setUser(restoredUser);
+      setCoins(restoredCoins);
+
+      await createBackendSession({
+        userId: restoredUser.uid || restoredUser.id,
+        username: restoredUser.name,
+        avatar: restoredUser.avatar,
+        role: 'VIEWER',
+      }).catch(() => {});
+      setSandboxMessage('Returned to real user session.');
+    } finally {
+      setSandboxBusy(false);
+    }
+  };
+
+  const handleSeedSandboxData = async () => {
+    setSandboxBusy(true);
+    setSandboxMessage(null);
+    try {
+      const res = await seedDevSandboxApi();
+      if (res?.ok) {
+        setSandboxMessage(
+          `Seeded Test Room (${res.room?.roomCode || '990101'}) & Test Live Stream.`
+        );
+      } else {
+        setSandboxMessage('Could not seed sandbox data.');
+      }
+    } finally {
+      setSandboxBusy(false);
+    }
+  };
 
   const handleToggleLike = (videoId: string) => {
     setVideos((prev) =>
       prev.map((v) => {
         if (v.id !== videoId) return v;
         const liked = !v.likedByMe;
-        const nextCount = v.likes + (liked ? 1 : -1);
+        const nextCount = Math.max(0, v.likes + (liked ? 1 : -1));
         const formatted =
           nextCount >= 1000
             ? `${(nextCount / 1000).toFixed(1)}K`
@@ -151,27 +640,46 @@ export default function App() {
     );
   };
 
-  const handlePublishVideo = (caption: string, hashtags: string, sound: string) => {
-    const newPost: VideoPost = {
+  const handlePublishVideo = async (payload: {
+    caption: string;
+    hashtags: string;
+    sound: string;
+    videoUrl?: string;
+    poster: string;
+  }) => {
+    const serverVideo = await publishVideoApi({
+      caption: payload.caption,
+      hashtags: payload.hashtags,
+      category: 'For You',
+      poster: payload.poster,
+      videoUrl: payload.videoUrl,
+      soundName: payload.sound,
+    });
+
+    const newPost: VideoPost = serverVideo || {
       id: `v-${Date.now()}`,
+      authorId: user.id,
       handle: user.handle,
       displayName: user.name,
       verified: user.verified,
-      avatar: user.avatar,
-      poster: PORTRAITS.sania,
-      caption,
-      hashtags,
-      likes: 1,
-      likesDisplay: '1',
+      avatar: user.avatar || DEFAULT_AVATAR_SVG,
+      poster: payload.poster || user.avatar || DEFAULT_AVATAR_SVG,
+      videoUrl: payload.videoUrl,
+      caption: payload.caption,
+      hashtags: payload.hashtags,
+      likes: 0,
+      likesDisplay: '0',
       commentsDisplay: '0',
       sharesDisplay: '0',
       viewsDisplay: '1',
       category: 'For You',
-      soundName: sound,
-      likedByMe: true,
+      soundName: payload.sound,
+      likedByMe: false,
     };
+
     setVideos((prev) => [newPost, ...prev]);
     setUser((u) => ({ ...u, videosCount: u.videosCount + 1 }));
+    void publishVideoToFirestore(newPost).catch(() => {});
     setScreen('home');
   };
 
@@ -179,31 +687,35 @@ export default function App() {
     const total = gift.price * count;
     if (coins < total) return false;
     setCoins((c) => c - total);
+    const title = `Sent ${gift.name}${count > 1 ? ` x${count}` : ''}`;
     setTransactions((prev) => [
       {
         id: `tx-${Date.now()}`,
-        title: `Sent ${gift.name}${count > 1 ? ` x${count}` : ''}`,
+        title,
         amount: -total,
         type: 'gift',
         time: 'Just now',
       },
       ...prev,
     ]);
+    void spendWalletApi(total, title).catch(() => {});
     return true;
   };
 
   const handleBuyCoins = (pkg: CoinPackage) => {
     setCoins((c) => c + pkg.coins);
+    const title = `Top Up — ${pkg.label}`;
     setTransactions((prev) => [
       {
         id: `tx-${Date.now()}`,
-        title: `Top Up — ${pkg.label}`,
+        title,
         amount: pkg.coins,
         type: 'topup',
         time: 'Just now',
       },
       ...prev,
     ]);
+    void topupWalletApi(pkg.coins, title, 'topup').catch(() => {});
   };
 
   const handleEarnDaily = () => {
@@ -218,33 +730,47 @@ export default function App() {
       },
       ...prev,
     ]);
+    void topupWalletApi(250, 'Daily Check-In Bonus', 'earn').catch(() => {});
   };
 
   const handleUpgradeVip = (level: number, cost: number): boolean => {
     if (coins < cost) return false;
     setCoins((c) => c - cost);
     setUser((u) => ({ ...u, vipLevel: level }));
+    const title = `Upgraded to VIP ${level}`;
     setTransactions((prev) => [
       {
         id: `tx-${Date.now()}`,
-        title: `Upgraded to VIP ${level}`,
+        title,
         amount: -cost,
         type: 'gift',
         time: 'Just now',
       },
       ...prev,
     ]);
+    void spendWalletApi(cost, title).catch(() => {});
     return true;
+  };
+
+  const handleCreateOrFocusThread = (thread: InboxThread) => {
+    setThreads((prev) => {
+      if (prev.some((t) => t.id === thread.id)) return prev;
+      return [thread, ...prev];
+    });
   };
 
   const handleSendMessage = (
     threadId: string,
     payload: {
+      id?: string;
       text: string;
       kind?: 'text' | 'image' | 'video' | 'voice' | 'gift';
       mediaUrl?: string;
       durationSec?: number;
       giftName?: string;
+      replyToId?: string;
+      replyToText?: string;
+      replyToSender?: string;
     }
   ) => {
     setThreads((prev) =>
@@ -258,7 +784,8 @@ export default function App() {
               messages: [
                 ...t.messages,
                 {
-                  id: `tm-${Date.now()}`,
+                  id: payload.id || `tm-${Date.now()}`,
+                  senderId: user.id,
                   fromMe: true,
                   text: payload.text,
                   time: 'Just now',
@@ -266,10 +793,60 @@ export default function App() {
                   mediaUrl: payload.mediaUrl,
                   durationSec: payload.durationSec,
                   giftName: payload.giftName,
+                  replyToId: payload.replyToId,
+                  replyToText: payload.replyToText,
+                  replyToSender: payload.replyToSender,
                 },
               ],
             }
           : t
+      )
+    );
+  };
+
+  const handleEditMessage = (
+    threadId: string,
+    msgId: string,
+    text: string,
+    updated?: DirectMessage
+  ) => {
+    setThreads((prev) =>
+      prev.map((t) =>
+        t.id !== threadId
+          ? t
+          : {
+              ...t,
+              messages: t.messages.map((m) =>
+                m.id === msgId
+                  ? updated
+                    ? { ...m, ...updated, fromMe: true }
+                    : { ...m, text, edited: true }
+                  : m
+              ),
+            }
+      )
+    );
+  };
+
+  const handleDeleteMessage = (
+    threadId: string,
+    msgId: string,
+    updated?: DirectMessage
+  ) => {
+    setThreads((prev) =>
+      prev.map((t) =>
+        t.id !== threadId
+          ? t
+          : {
+              ...t,
+              messages: t.messages.map((m) =>
+                m.id === msgId
+                  ? updated
+                    ? { ...m, ...updated, fromMe: true }
+                    : { ...m, text: 'This message was deleted', deleted: true }
+                  : m
+              ),
+            }
       )
     );
   };
@@ -294,9 +871,66 @@ export default function App() {
     }
   };
 
+  const handleStartDirectChatFromProfile = async (target: {
+    id: string;
+    name: string;
+    avatar: string;
+  }) => {
+    const created = await startDmThreadApi(target.id, target.name, target.avatar);
+    const thread: InboxThread = created || {
+      id: `dm-${target.id}`,
+      targetUserId: target.id,
+      name: target.name,
+      handle: `@${target.name.replace(/\s+/g, '').toLowerCase()}`,
+      avatar: target.avatar || DEFAULT_AVATAR_SVG,
+      lastMessage: '',
+      time: 'now',
+      unread: 0,
+      online: true,
+      messages: [],
+    };
+    handleCreateOrFocusThread(thread);
+    setInitialInboxThreadId(thread.id);
+    setScreen('inbox');
+  };
+
+  const handleExpandMinimized = () => {
+    if (!minimizedSession) return;
+    if (minimizedSession.kind === 'room') {
+      setRestoreRoomPayload({
+        room: minimizedSession.room,
+        role: minimizedSession.role,
+      });
+      setMinimizedSession(null);
+      setScreen('rooms');
+    } else {
+      setRestoreLivePayload({
+        stream: minimizedSession.stream,
+        isOwnBroadcast: minimizedSession.isOwnBroadcast,
+      });
+      setMinimizedSession(null);
+      setScreen('live');
+    }
+  };
+
+  const handleCloseMinimized = async () => {
+    if (!minimizedSession) return;
+    if (minimizedSession.kind === 'room') {
+      await agoraService.leaveAudioRoom().catch(() => {});
+      await leaveRoomApi(minimizedSession.room.id).catch(() => {});
+    } else {
+      await agoraService.leaveVideoLive().catch(() => {});
+      if (!minimizedSession.isOwnBroadcast) {
+        await leaveLiveStreamApi(minimizedSession.stream.id).catch(() => {});
+      }
+    }
+    setMinimizedSession(null);
+  };
+
   const unreadInboxCount = threads.reduce((acc, t) => acc + t.unread, 0);
 
   const showBottomNav =
+    !immersiveActive &&
     screen !== 'splash' &&
     screen !== 'login' &&
     screen !== 'register' &&
@@ -309,9 +943,16 @@ export default function App() {
       case 'register':
         return (
           <RegisterScreen
-            onNavigate={setScreen}
-            onAuthenticated={(name) => {
-              if (name) setUser((u) => ({ ...u, name }));
+            onNavigate={navigateTopLevel}
+            onAuthenticated={async (name) => {
+              const updatedName = name?.trim() || user.name;
+              setUser((u) => ({ ...u, name: updatedName }));
+              await createBackendSession({
+                userId: user.id,
+                username: updatedName,
+                avatar: user.avatar,
+                role: 'VIEWER',
+              }).catch(() => {});
               setScreen('home');
             }}
           />
@@ -319,16 +960,28 @@ export default function App() {
       case 'login':
         return (
           <LoginScreen
-            onNavigate={setScreen}
-            onAuthenticated={() => setScreen('home')}
+            onNavigate={navigateTopLevel}
+            onAuthenticated={async (_name, fbUser) => {
+              const targetId = fbUser?.uid || user.uid || user.id;
+              await createBackendSession({
+                userId: targetId,
+                username: fbUser?.displayName || user.name,
+                avatar: fbUser?.photoURL || user.avatar,
+                role: 'VIEWER',
+              }).catch(() => {});
+              setScreen('home');
+            }}
+            onLaunchSandboxTest={handleEnterSandboxTest}
           />
         );
       case 'home':
         return (
           <HomeFeedScreen
+            user={user}
             videos={videos}
             onToggleLike={handleToggleLike}
-            onNavigate={setScreen}
+            onNavigate={navigateTopLevel}
+            onViewProfile={openUserProfile}
           />
         );
       case 'live':
@@ -336,47 +989,75 @@ export default function App() {
           <LiveVideoScreen
             user={user}
             coins={coins}
+            externalActiveStream={restoreLivePayload}
+            onClearExternalStream={() => setRestoreLivePayload(null)}
+            onClearMinimizedSession={() => setMinimizedSession(null)}
+            onMinimizeLive={(stream, isOwnBroadcast) => {
+              setMinimizedSession({ kind: 'live', stream, isOwnBroadcast });
+              setImmersiveActive(false);
+            }}
             onSpendCoins={handleSpendCoins}
-            onNavigate={setScreen}
+            onNavigate={navigateTopLevel}
+            onViewProfile={openUserProfile}
+            onImmersiveChange={setImmersiveActive}
           />
         );
       case 'guest':
-        return <GuestLiveScreen onNavigate={setScreen} />;
+        return <GuestLiveScreen onNavigate={navigateTopLevel} />;
       case 'rooms':
         return (
           <RoomsModuleScreen
             user={user}
             coins={coins}
+            externalActiveRoom={restoreRoomPayload}
+            onClearExternalRoom={() => setRestoreRoomPayload(null)}
+            onClearMinimizedSession={() => setMinimizedSession(null)}
+            onMinimizeRoom={(room, role) => {
+              setMinimizedSession({
+                kind: 'room',
+                room,
+                role,
+                channelName: `room_${room.roomCode}`,
+              });
+              setImmersiveActive(false);
+            }}
             onSpendCoins={handleSpendCoins}
-            onNavigate={setScreen}
-          />
-        );
-      case 'pk':
-        return (
-          <PkBattleScreen
-            coins={coins}
-            onSendGift={(g) => handleSpendCoins(g, 1)}
-            onNavigate={setScreen}
+            onNavigate={navigateTopLevel}
+            onViewProfile={openUserProfile}
+            onImmersiveChange={setImmersiveActive}
           />
         );
       case 'discover':
-        return <DiscoverScreen onNavigate={setScreen} />;
+        return (
+          <DiscoverScreen
+            currentUser={user}
+            onNavigate={navigateTopLevel}
+            onViewProfile={openUserProfile}
+          />
+        );
       case 'create':
         return (
           <CreateVideoScreen
-            onNavigate={setScreen}
+            user={user}
+            onNavigate={navigateTopLevel}
             onPublishVideo={handlePublishVideo}
           />
         );
       case 'inbox':
         return (
           <InboxScreen
+            currentUser={user}
             threads={threads}
+            initialThreadId={initialInboxThreadId}
+            onClearInitialThread={() => setInitialInboxThreadId(null)}
             notifications={notifications}
             callHistory={callHistory}
             profilePoints={user.profilePoints}
             coins={coins}
+            onCreateThread={handleCreateOrFocusThread}
             onSendMessage={handleSendMessage}
+            onEditMessage={handleEditMessage}
+            onDeleteMessage={handleDeleteMessage}
             onDeleteThread={(id) =>
               setThreads((prev) => prev.filter((t) => t.id !== id))
             }
@@ -395,7 +1076,7 @@ export default function App() {
             }
             onRecordCall={handleRecordCall}
             onSpendGiftInChat={(g) => handleSpendCoins(g, 1)}
-            onNavigate={setScreen}
+            onNavigate={navigateTopLevel}
           />
         );
       case 'notifications':
@@ -405,17 +1086,28 @@ export default function App() {
             onMarkAllRead={() =>
               setNotifications((prev) => prev.map((n) => ({ ...n, unread: false })))
             }
-            onNavigate={setScreen}
+            onNavigate={navigateTopLevel}
           />
         );
       case 'profile':
         return (
           <ProfileScreen
             user={user}
+            viewingUserId={viewingProfileId}
             videos={videos}
             coins={coins}
-            onUpdateProfile={(updates) => setUser((u) => ({ ...u, ...updates }))}
-            onNavigate={setScreen}
+            onUpdateProfile={(updates) => {
+              setUser((u) => {
+                const next = { ...u, ...updates };
+                if (!isSandboxSession && (u.uid || next.uid)) {
+                  void syncUserProfileToFirestore(next, u.uid || next.uid).catch(() => {});
+                }
+                return next;
+              });
+            }}
+            onBackToOwnProfile={() => setViewingProfileId(null)}
+            onStartDirectChat={handleStartDirectChatFromProfile}
+            onNavigate={navigateTopLevel}
           />
         );
       case 'store':
@@ -423,7 +1115,7 @@ export default function App() {
           <StoreScreen
             coins={coins}
             onBuyGift={(g) => handleSpendCoins(g, 1)}
-            onNavigate={setScreen}
+            onNavigate={navigateTopLevel}
           />
         );
       case 'gifts':
@@ -431,7 +1123,7 @@ export default function App() {
           <GiftsScreen
             coins={coins}
             onSendGift={handleSpendCoins}
-            onNavigate={setScreen}
+            onNavigate={navigateTopLevel}
           />
         );
       case 'wallet':
@@ -441,7 +1133,7 @@ export default function App() {
             transactions={transactions}
             onBuyCoins={handleBuyCoins}
             onEarnDaily={handleEarnDaily}
-            onNavigate={setScreen}
+            onNavigate={navigateTopLevel}
           />
         );
       case 'vip':
@@ -450,14 +1142,38 @@ export default function App() {
             vipLevel={user.vipLevel}
             coins={coins}
             onUpgradeVip={handleUpgradeVip}
-            onNavigate={setScreen}
+            onNavigate={navigateTopLevel}
+          />
+        );
+      case 'games':
+        return (
+          <GamesScreen
+            coins={coins}
+            isTestAccount={isTestAccount}
+            onGameSettled={(nextCoins, tx) => {
+              setCoins(nextCoins);
+              if (tx) {
+                setTransactions((prev) => [tx, ...prev]);
+              }
+            }}
+            onNavigate={navigateTopLevel}
           />
         );
       case 'settings':
         return (
           <SettingsScreen
-            onNavigate={setScreen}
-            onLogout={() => setScreen('login')}
+            onNavigate={navigateTopLevel}
+            onLogout={() => {
+              void handleCloseMinimized();
+              void agoraService.leaveAudioRoom().catch(() => {});
+              void agoraService.leaveVideoLive().catch(() => {});
+              clearBackendSessionToken();
+              setIsSandboxSession(false);
+              setActiveAccountEmail(null);
+              setUser((u) => ({ ...u, uid: undefined }));
+              setCoins(0);
+              setScreen('login');
+            }}
           />
         );
     }
@@ -476,7 +1192,7 @@ export default function App() {
       />
 
       <div className="relative z-10 w-full max-w-[1260px] mx-auto flex flex-col lg:flex-row items-center justify-center lg:justify-between gap-8 lg:px-8 lg:py-5">
-        {/* Desktop Left Brand Showcase & 18-Screen Quick Navigation */}
+        {/* Desktop Left Brand Showcase & Quick Navigation */}
         <aside className="hidden lg:flex flex-col w-[460px] shrink-0 space-y-5">
           <div className="flex items-center gap-6">
             <AppIconBadge />
@@ -495,7 +1211,6 @@ export default function App() {
             </div>
           </div>
 
-          {/* Glossy 3D Feature Pill Buttons matching Reference Artwork */}
           <div className="grid grid-cols-2 gap-2.5">
             {FEATURE_PILLS.map((pill) => {
               const Icon = pill.icon;
@@ -504,7 +1219,7 @@ export default function App() {
                 <button
                   key={pill.screen}
                   type="button"
-                  onClick={() => setScreen(pill.screen)}
+                  onClick={() => navigateTopLevel(pill.screen)}
                   className={`h-11 rounded-full px-2 flex items-center gap-2.5 text-left transition-all hover:brightness-115 ${
                     isActive ? 'vm-feature-pill-active' : 'vm-feature-pill'
                   }`}
@@ -520,11 +1235,10 @@ export default function App() {
             })}
           </div>
 
-          {/* Complete 18-Screen Selector */}
           <div className="vm-card rounded-2xl p-3.5 space-y-2.5">
             <div className="flex items-center justify-between">
               <span className="text-xs font-bold text-[#F5B82E]">
-                All 18 VidMate LIVE Screens
+                All VidMate LIVE Screens
               </span>
               <span className="text-[11px] text-zinc-400 font-mono-num">
                 Coins: {coins.toLocaleString()}
@@ -537,7 +1251,7 @@ export default function App() {
                   <button
                     key={item.id}
                     type="button"
-                    onClick={() => setScreen(item.id)}
+                    onClick={() => navigateTopLevel(item.id)}
                     className={`px-2.5 py-1 rounded-full text-[11px] font-semibold transition-all ${
                       active
                         ? 'vm-gloss-red text-white'
@@ -550,32 +1264,130 @@ export default function App() {
               })}
             </div>
           </div>
-        </aside>
 
-        {/* Interactive Phone Viewport (Edge-to-Edge on mobile, Glossy Crimson/Gold Bezel on desktop) */}
-        <main className="w-full sm:w-[392px] h-[100dvh] sm:h-[812px] sm:rounded-[44px] sm:p-[7px] vm-phone-bezel flex flex-col shrink-0 overflow-hidden">
-          <div className="relative flex-1 w-full h-full sm:rounded-[38px] bg-[#060204] overflow-hidden flex flex-col">
-            {/* Subtle Smartphone Status Bar */}
-            <div className="shrink-0 h-6 px-5 pt-1 bg-black/70 flex items-center justify-between text-[10px] font-semibold text-zinc-200 z-30 select-none">
-              <span className="font-mono-num">9:41</span>
-              <div className="hidden sm:block w-24 h-3.5 rounded-full bg-black border border-white/10" />
+          <div className="vm-card rounded-2xl p-3.5 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-bold text-[#FFE07D]">
+                Dev Sandbox Test IDs (Isolated)
+              </span>
               <div className="flex items-center gap-1.5">
-                <Signal className="w-3 h-3" />
-                <Wifi className="w-3 h-3" />
-                <BatteryFull className="w-3.5 h-3.5" />
+                {isSandboxSession && (
+                  <button
+                    type="button"
+                    disabled={sandboxBusy}
+                    onClick={() => void handleExitSandbox()}
+                    className="px-2 py-0.5 rounded-full bg-emerald-600/80 text-[10px] font-bold text-white"
+                  >
+                    Exit Sandbox
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={sandboxBusy}
+                  onClick={() => void handleSeedSandboxData()}
+                  className="px-2 py-0.5 rounded-full bg-white/10 hover:bg-white/20 text-[10px] font-semibold text-zinc-200"
+                >
+                  Seed Test Room &amp; Live
+                </button>
               </div>
             </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              {(sandboxAccounts.length > 0
+                ? sandboxAccounts.map((a) => ({
+                    id: a.profile.id,
+                    label: a.profile.name.replace('[Test] ', ''),
+                  }))
+                : [
+                    { id: 'test_host_01', label: 'Host Sandbox 01' },
+                    { id: 'test_cohost_02', label: 'Co-Host Sandbox 02' },
+                    { id: 'test_speaker_03', label: 'Speaker Sandbox 03' },
+                    { id: 'test_viewer_04', label: 'Viewer Sandbox 04' },
+                  ]
+              ).map((acc) => {
+                const active = isSandboxSession && user.id === acc.id;
+                return (
+                  <button
+                    key={acc.id}
+                    type="button"
+                    disabled={sandboxBusy}
+                    onClick={() => void handleEnterSandboxTest(acc.id)}
+                    className={`px-2.5 py-1.5 rounded-xl text-[10px] font-semibold text-left truncate border transition-all ${
+                      active
+                        ? 'vm-gloss-red border-[#FF4657] text-white'
+                        : 'bg-black/55 border-white/10 text-zinc-300 hover:border-[#F5B82E]/60'
+                    }`}
+                  >
+                    {acc.label}
+                  </button>
+                );
+              })}
+            </div>
+            {sandboxMessage && (
+              <div className="text-[10px] text-[#FFE07D] truncate">{sandboxMessage}</div>
+            )}
+          </div>
+        </aside>
 
-            {/* Active Screen Content */}
+        {/* Interactive Phone Viewport */}
+        <main className="w-full sm:w-[392px] h-[100dvh] sm:h-[812px] sm:rounded-[44px] sm:p-[7px] vm-phone-bezel flex flex-col shrink-0 overflow-hidden">
+          <div className="relative flex-1 w-full h-full sm:rounded-[38px] bg-[#060204] overflow-hidden flex flex-col">
             <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
               {renderActiveScreen()}
             </div>
 
-            {/* Persistent 5-Tab Bottom Navigation */}
+            {/* Minimized Party Room / Live Video Floating Mini-Bar */}
+            {minimizedSession && !immersiveActive && (
+              <div className="mx-3 mb-2 px-3 py-2 rounded-2xl vm-card-gold flex items-center justify-between gap-2 shadow-[0_0_20px_rgba(229,9,20,0.45)] z-30">
+                <button
+                  type="button"
+                  onClick={handleExpandMinimized}
+                  className="flex-1 flex items-center gap-2.5 min-w-0 text-left"
+                >
+                  <div className="relative shrink-0">
+                    <img
+                      src={
+                        minimizedSession.kind === 'room'
+                          ? minimizedSession.room.hostAvatar || DEFAULT_AVATAR_SVG
+                          : minimizedSession.stream.avatar || DEFAULT_AVATAR_SVG
+                      }
+                      alt="Active Session"
+                      className="w-9 h-9 rounded-full object-cover border border-[#F5B82E]"
+                    />
+                    <span className="absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full bg-[#FF2436] border border-black animate-pulse" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-[11px] font-bold text-white truncate">
+                      {minimizedSession.kind === 'room'
+                        ? minimizedSession.room.title
+                        : minimizedSession.stream.title}
+                    </div>
+                    <div className="text-[9px] text-[#FFE07D] flex items-center gap-1">
+                      <Maximize2 className="w-2.5 h-2.5" />
+                      <span>
+                        {minimizedSession.kind === 'room'
+                          ? 'Party Room Active · Tap to Return'
+                          : 'Video Live Active · Tap to Return'}
+                      </span>
+                    </div>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void handleCloseMinimized()}
+                  aria-label="Leave Minimized Session"
+                  className="w-7 h-7 rounded-full bg-black/70 border border-white/20 flex items-center justify-center text-zinc-200 hover:text-white shrink-0"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
+            {/* Persistent 5-Tab Bottom Navigation (Auto-hidden in Active Fullscreen Live/Rooms) */}
             {showBottomNav && (
               <BottomNav
                 activeScreen={screen}
-                onNavigate={setScreen}
+                onNavigate={navigateTopLevel}
                 unreadInbox={unreadInboxCount}
               />
             )}
@@ -583,5 +1395,13 @@ export default function App() {
         </main>
       </div>
     </div>
+  );
+}
+
+export default function App() {
+  return (
+    <AppErrorBoundary>
+      <VidMateAppContent />
+    </AppErrorBoundary>
   );
 }

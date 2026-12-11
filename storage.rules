@@ -1,0 +1,109 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && (
+        request.auth.token.email_verified == true ||
+        request.auth.token.phone_number != null
+      );
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isValidImageUpload() {
+      return request.resource != null
+        && request.resource.size <= 10 * 1024 * 1024
+        && request.resource.contentType.matches('image/(jpeg|jpg|png|webp|gif)');
+    }
+
+    function isValidVideoUpload() {
+      return request.resource != null
+        && request.resource.size <= 50 * 1024 * 1024
+        && request.resource.contentType.matches('video/(mp4|webm|quicktime|x-m4v)');
+    }
+
+    function isValidAudioUpload() {
+      return request.resource != null
+        && request.resource.size <= 15 * 1024 * 1024
+        && request.resource.contentType.matches('audio/(mpeg|mp3|wav|ogg|webm|mp4|aac|x-m4a)');
+    }
+
+    function isValidMediaUpload() {
+      return request.resource != null
+        && request.resource.size <= 50 * 1024 * 1024
+        && (
+          request.resource.contentType.matches('image/(jpeg|jpg|png|webp|gif)') ||
+          request.resource.contentType.matches('video/(mp4|webm|quicktime|x-m4v)') ||
+          request.resource.contentType.matches('audio/(mpeg|mp3|wav|ogg|webm|mp4|aac|x-m4a)')
+        );
+    }
+
+    // Default deny catch-all
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    // Profile Pictures & Cover Images (owner write, authenticated read)
+    match /users/{userId}/avatars/{fileName} {
+      allow read: if isSignedIn();
+      allow write: if isOwner(userId) && isValidImageUpload();
+    }
+
+    match /users/{userId}/avatar/{fileName} {
+      allow read: if isSignedIn();
+      allow write: if isOwner(userId) && isValidImageUpload();
+    }
+
+    match /users/{userId}/covers/{fileName} {
+      allow read: if isSignedIn();
+      allow write: if isOwner(userId) && isValidImageUpload();
+    }
+
+    // User Uploaded Short Videos (owner write)
+    match /users/{userId}/videos/{fileName} {
+      allow read: if isSignedIn();
+      allow write: if isOwner(userId) && isValidVideoUpload();
+    }
+
+    // User Voice Messages (owner write)
+    match /users/{userId}/voice/{fileName} {
+      allow read: if isSignedIn();
+      allow write: if isOwner(userId) && isValidAudioUpload();
+    }
+
+    // General User Media & Video Thumbnails (owner write)
+    match /users/{userId}/media/{fileName} {
+      allow read: if isSignedIn();
+      allow write: if isOwner(userId) && isValidMediaUpload();
+    }
+
+    // Party Room Custom Background & Cover Uploads (verified user write, host ownership enforced on room doc)
+    match /rooms/{roomId}/background/{fileName} {
+      allow read: if isSignedIn();
+      allow write: if isVerifiedUser() && isValidImageUpload();
+    }
+
+    match /rooms/{roomId}/cover/{fileName} {
+      allow read: if isSignedIn();
+      allow write: if isVerifiedUser() && isValidImageUpload();
+    }
+
+    // Gift & VIP Frame Assets (read-only to users; managed via Admin/Console)
+    match /assets/gifts/{fileName} {
+      allow read: if isSignedIn();
+      allow write: if false;
+    }
+
+    match /assets/vip-frames/{fileName} {
+      allow read: if isSignedIn();
+      allow write: if false;
+    }
+  }
+}

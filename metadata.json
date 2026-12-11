@@ -1,6 +1,6 @@
 {
   "name": "VidMate LIVE",
-  "description": "VidMate LIVE — Short Video, Live Streaming, Voice Rooms, PK Battles, Luxury Gifts, Store, Wallet & VIP.",
+  "description": "VidMate LIVE — Short Video, Live Streaming, Audio & Party Rooms, Luxury Gifts, Store, Wallet & VIP.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

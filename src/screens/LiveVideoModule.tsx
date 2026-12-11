@@ -1,36 +1,27 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Search,
   Flame,
   Users,
-  Heart,
-  Share2,
   Mic,
   MicOff,
   Video as VideoIcon,
   VideoOff,
   RefreshCw,
-  MoreHorizontal,
-  Sparkles,
-  AudioWaveform,
   Crown,
   Gift,
   Smile,
-  Flag,
-  Ban,
-  Shield,
   X,
   Radio,
-  BarChart3,
   UserPlus,
-  UserMinus,
-  VolumeX,
-  Sliders,
+  Minimize2,
+  LogOut,
   Check,
-  Wand2,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import { GiftItem, LiveStreamItem, ScreenId, UserProfile } from '../types';
-import { LIVE_STREAMS, PORTRAITS, STORE_GIFTS } from '../data/mockData';
+import { DEFAULT_AVATAR_SVG, STORE_GIFTS } from '../data/mockData';
 import {
   CoinIcon,
   GiftArtwork,
@@ -43,149 +34,174 @@ import {
   createBackendSession,
   createOwnLiveStream,
   dispatchLiveAction,
+  endLiveStreamApi,
+  fetchActiveLiveStreams,
+  joinLiveStreamApi,
+  leaveLiveStreamApi,
+  searchRegisteredUsersApi,
+  ServerLiveStream,
+  ServerUserProfile,
   SystemRole,
+  toggleFollowApi,
 } from '../services/permissionsApi';
+import { agoraService, RtcStatusSnapshot } from '../services/agoraService';
+import {
+  createLiveSessionFirestore,
+  toggleFollowInFirestore,
+} from '../services/firebaseDataService';
 
 interface LiveVideoModuleProps {
   user: UserProfile;
   coins: number;
+  externalActiveStream?: { stream: LiveStreamItem; isOwnBroadcast: boolean } | null;
+  onClearExternalStream?: () => void;
+  onClearMinimizedSession?: () => void;
+  onMinimizeLive?: (stream: LiveStreamItem, isOwnBroadcast: boolean) => void;
   onSpendCoins: (gift: GiftItem, count?: number) => boolean;
   onNavigate: (screen: ScreenId) => void;
+  onViewProfile?: (userId: string) => void;
+  onImmersiveChange?: (immersive: boolean) => void;
 }
 
 interface ExtendedLiveStream extends LiveStreamItem {
   feedBucket: 'Following' | 'Popular';
   backendStreamId: string;
-  bio: string;
-  followersDisplay: string;
 }
 
-const VIDEO_LIVE_STREAMS: ExtendedLiveStream[] = [
-  {
-    ...LIVE_STREAMS[0],
-    id: 'lv1',
-    backendStreamId: 'stream-sania',
-    hostId: '10293847',
-    feedBucket: 'Following',
-    bio: 'Singer & Live Host ❤️ Daily royal evening streams & fan Q&A.',
-    followersDisplay: '1.2M',
-  },
-  {
-    ...LIVE_STREAMS[1],
-    id: 'lv2',
-    backendStreamId: 'stream-ayesha',
-    hostId: '7741209',
-    feedBucket: 'Popular',
-    title: 'Midnight Glam & Q&A ✨',
-    bio: 'Lifestyle & Glam creator sharing late-night beauty & music.',
-    followersDisplay: '842K',
-  },
-  {
-    ...LIVE_STREAMS[2],
-    id: 'lv3',
-    backendStreamId: 'stream-ali',
-    hostId: '4491021',
-    feedBucket: 'Popular',
-    title: 'Pro Studio Beats & Live Talk 🔥',
-    isPk: false,
-    bio: 'Music producer live from Karachi studio.',
-    followersDisplay: '615K',
-  },
-  {
-    ...LIVE_STREAMS[3],
-    id: 'lv4',
-    backendStreamId: 'stream-mehak',
-    hostId: '5512890',
-    feedBucket: 'Following',
-    title: 'Acoustic Night & Live Requests 🎵',
-    bio: 'Acoustic covers & cozy late-night chats.',
-    followersDisplay: '490K',
-  },
-];
-
-const BEAUTY_FILTERS = [
-  { id: 'Natural', label: 'Natural', css: 'contrast-100 saturate-100' },
-  { id: 'Glow', label: 'Glow', css: 'brightness-110 saturate-125 contrast-105' },
-  { id: 'Cinema', label: 'Cinema', css: 'contrast-125 saturate-90 sepia-[0.12]' },
-  { id: 'Vintage', label: 'Vintage', css: 'sepia-[0.35] contrast-105 brightness-95' },
-  { id: 'Cute', label: 'Cute', css: 'brightness-110 saturate-140 hue-rotate-[-8deg]' },
-  { id: 'Neon', label: 'Neon', css: 'saturate-150 contrast-115 hue-rotate-[14deg]' },
-  { id: 'Butterfly', label: 'Butterfly', css: 'brightness-105 saturate-135 contrast-105' },
-] as const;
-
-const VIDEO_EFFECTS = [
-  'None',
-  'Studio Ring',
-  'Neon Pulse',
-  'Royal Crimson',
-  'Sparkle',
-] as const;
-
-const VOICE_CHANGER_PRESETS = [
-  'Original',
-  'Girl Voice',
-  'Boy Voice',
-  'Robot',
-  'Funny Cartoon',
-  'Monster',
-] as const;
-
-const COVER_THEMES = ['Crimson Studio', 'Golden Glow', 'Neon Pulse'] as const;
+function mapServerStream(s: ServerLiveStream): ExtendedLiveStream {
+  const count = Math.max(1, Number(s.viewers || 1));
+  return {
+    id: s.id,
+    backendStreamId: s.id,
+    hostId: s.hostId,
+    hostName: s.hostName,
+    avatar: s.hostAvatar || DEFAULT_AVATAR_SVG,
+    thumbnail: s.hostAvatar || DEFAULT_AVATAR_SVG,
+    viewers: count >= 1000 ? `${(count / 1000).toFixed(1)}K` : String(count),
+    viewerCount: count,
+    category: s.category === 'Following' ? 'Following' : 'Popular',
+    feedBucket: s.category === 'Following' ? 'Following' : 'Popular',
+    title: s.title || `${s.hostName} Live`,
+    level: s.level || 0,
+    vipLevel: s.vipLevel || 0,
+    channelName: s.channelName,
+    isLive: s.isLive,
+  };
+}
 
 export const LiveVideoScreen: React.FC<LiveVideoModuleProps> = ({
   user,
   coins,
+  externalActiveStream,
+  onClearExternalStream,
+  onClearMinimizedSession,
+  onMinimizeLive,
   onSpendCoins,
   onNavigate,
+  onViewProfile,
+  onImmersiveChange,
 }) => {
   const [categoryTab, setCategoryTab] = useState<'Following' | 'Popular'>('Popular');
+  const [streams, setStreams] = useState<ExtendedLiveStream[]>([]);
+  const [loading, setLoading] = useState(true);
   const [activeStream, setActiveStream] = useState<ExtendedLiveStream | null>(null);
   const [ownStream, setOwnStream] = useState<ExtendedLiveStream | null>(null);
 
-  // Server-synced Role State (enforced on backend + UI separation)
   const [sessionRole, setSessionRole] = useState<SystemRole>('VIEWER');
   const [coHostGrants, setCoHostGrants] = useState<CoHostGrants>({
-    canManageMics: true,
-    canManageGuests: true,
-    canModerateChat: true,
+    canManageMics: false,
+    canManageGuests: false,
+    canManageSeats: false,
+    canModerateChat: false,
     canEditTitle: false,
   });
   const [guestApproved, setGuestApproved] = useState(false);
-  const [showRoleModal, setShowRoleModal] = useState(false);
 
-  // Start Host Live Broadcast (creates real server stream + HOST session)
+  const loadStreams = useCallback(async () => {
+    try {
+      const serverList = await fetchActiveLiveStreams();
+      setStreams(serverList.filter((s) => s.isLive).map(mapServerStream));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadStreams();
+    const timer = setInterval(() => {
+      if (!activeStream) void loadStreams();
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [activeStream, loadStreams]);
+
+  useEffect(() => {
+    onImmersiveChange?.(Boolean(activeStream));
+    return () => onImmersiveChange?.(false);
+  }, [activeStream, onImmersiveChange]);
+
+  // Restore minimized Live stream cleanly
+  useEffect(() => {
+    if (!externalActiveStream) return;
+    const ext = externalActiveStream.stream;
+    const isOwner = externalActiveStream.isOwnBroadcast || ext.hostId === user.id;
+    const restored: ExtendedLiveStream = {
+      ...ext,
+      backendStreamId: ext.id,
+      feedBucket: ext.category === 'Following' ? 'Following' : 'Popular',
+    };
+    setSessionRole(isOwner ? 'HOST' : 'VIEWER');
+    setGuestApproved(isOwner);
+    setOwnStream(isOwner ? restored : null);
+    setActiveStream(restored);
+    onClearExternalStream?.();
+  }, [externalActiveStream, onClearExternalStream, user.id]);
+
+  // Start Host Live Broadcast
   const handleStartBroadcast = async () => {
+    onClearMinimizedSession?.();
+    await agoraService.leaveAudioRoom();
+    await agoraService.leaveVideoLive();
+
     await createBackendSession({
       userId: user.id,
       username: user.name,
+      avatar: user.avatar,
       role: 'HOST',
       guestApproved: true,
     }).catch(() => {});
 
-    let backendStreamId = 'stream-sania';
-    try {
-      const created = await createOwnLiveStream(`${user.name} Live ❤️`, 'Crimson Studio');
-      if (created?.id) backendStreamId = created.id;
-    } catch {
-      // ignore if offline
-    }
+    const created = await createOwnLiveStream(
+      `${user.name}'s Live`,
+      'Crimson Studio',
+      categoryTab
+    );
+    const backendStreamId = created?.id || `stream-${Date.now()}`;
 
     const hostStream: ExtendedLiveStream = {
-      id: `own-${Date.now()}`,
+      id: backendStreamId,
       backendStreamId,
       hostId: user.id,
       hostName: user.name,
-      avatar: user.avatar,
-      thumbnail: user.avatar,
-      viewers: '1.2K',
-      category: 'Popular',
-      feedBucket: 'Popular',
-      title: `${user.name}'s Royal Live ❤️`,
+      avatar: user.avatar || DEFAULT_AVATAR_SVG,
+      thumbnail: user.avatar || DEFAULT_AVATAR_SVG,
+      viewers: '1',
+      viewerCount: 1,
+      category: categoryTab,
+      feedBucket: categoryTab,
+      title: created?.title || `${user.name}'s Live`,
       level: user.level,
       vipLevel: user.vipLevel,
-      bio: user.bio,
-      followersDisplay: user.followersDisplay,
+      channelName: created?.channelName || `live_${backendStreamId}`,
+      isLive: true,
     };
+
+    void createLiveSessionFirestore({
+      sessionId: backendStreamId,
+      hostName: user.name,
+      channelName: hostStream.channelName || `live_${backendStreamId}`,
+      title: hostStream.title,
+      category: categoryTab,
+    });
 
     setSessionRole('HOST');
     setGuestApproved(true);
@@ -193,22 +209,34 @@ export const LiveVideoScreen: React.FC<LiveVideoModuleProps> = ({
     setActiveStream(hostStream);
   };
 
-  // Watch another person's broadcast (defaults to clean VIEWER session unless testing another role)
-  const handleWatchStream = async (
-    stream: ExtendedLiveStream,
-    overrideRole?: SystemRole
-  ) => {
-    const targetRole: SystemRole = overrideRole || 'VIEWER';
+  // Join another person's broadcast strictly as VIEWER unless actual Host owner
+  const handleWatchStream = async (stream: ExtendedLiveStream) => {
+    onClearMinimizedSession?.();
+    await agoraService.leaveAudioRoom();
+    await agoraService.leaveVideoLive();
+
+    const isOwner = stream.hostId === user.id || (Boolean(user.uid) && stream.hostId === user.uid);
+    const targetRole: SystemRole = isOwner ? 'HOST' : 'VIEWER';
     await createBackendSession({
-      userId: targetRole === 'HOST' ? stream.hostId : `viewer-${user.id}`,
+      userId: user.id,
       username: user.name,
+      avatar: user.avatar,
       role: targetRole,
-      coHostGrants,
-      guestApproved: targetRole === 'GUEST' ? guestApproved : false,
+      coHostGrants: {
+        canManageMics: false,
+        canManageGuests: false,
+        canManageSeats: false,
+        canModerateChat: false,
+        canEditTitle: false,
+      },
+      guestApproved: isOwner,
     }).catch(() => {});
 
+    await joinLiveStreamApi(stream.backendStreamId).catch(() => null);
+
     setSessionRole(targetRole);
-    setOwnStream(null);
+    setGuestApproved(isOwner);
+    setOwnStream(isOwner ? stream : null);
     setActiveStream(stream);
   };
 
@@ -228,31 +256,40 @@ export const LiveVideoScreen: React.FC<LiveVideoModuleProps> = ({
           if (nextGrants) setCoHostGrants(nextGrants);
           if (typeof nextGuestApproved === 'boolean') setGuestApproved(nextGuestApproved);
           await createBackendSession({
-            userId: `u-${user.id}`,
+            userId: user.id,
             username: user.name,
+            avatar: user.avatar,
             role: nextRole,
             coHostGrants: nextGrants || coHostGrants,
             guestApproved:
               typeof nextGuestApproved === 'boolean' ? nextGuestApproved : guestApproved,
           }).catch(() => {});
         }}
+        onMinimize={() => {
+          const isOwner = sessionRole === 'HOST' && (Boolean(ownStream) || activeStream.hostId === user.id);
+          onMinimizeLive?.(activeStream, isOwner);
+          setActiveStream(null);
+        }}
         onExit={() => {
+          void agoraService.leaveVideoLive();
           setActiveStream(null);
           setOwnStream(null);
+          void loadStreams();
         }}
         onSpendCoins={onSpendCoins}
         onNavigate={onNavigate}
+        onViewProfile={onViewProfile}
       />
     );
   }
 
-  const visibleStreams = VIDEO_LIVE_STREAMS.filter(
-    (s) => s.feedBucket === categoryTab || categoryTab === 'Popular'
+  const visibleStreams = streams.filter(
+    (s) => categoryTab === 'Popular' || s.feedBucket === 'Following'
   );
 
   return (
     <div className="relative flex-1 flex flex-col bg-[#060204] overflow-hidden">
-      {/* VIDEO LIVE ONLY HEADER — Strictly Following | Popular | Go Live + Search (NO Rooms/Guest tabs) */}
+      {/* VIDEO LIVE ONLY HEADER — Go Live | Following | Popular + Refresh / Discover */}
       <header className="px-4 pt-3 pb-2 flex items-center justify-between gap-2 border-b border-[#ff3a4a]/20">
         <button
           type="button"
@@ -287,11 +324,11 @@ export const LiveVideoScreen: React.FC<LiveVideoModuleProps> = ({
         <div className="flex items-center gap-1">
           <button
             type="button"
-            onClick={() => setShowRoleModal(true)}
-            title="Role & Permissions Mode"
-            className="px-2 py-1 rounded-full bg-white/10 border border-[#F5B82E]/40 text-[9px] font-bold text-[#FFE07D]"
+            onClick={() => void loadStreams()}
+            aria-label="Refresh Live Streams"
+            className="w-8 h-8 flex items-center justify-center text-zinc-300 hover:text-white"
           >
-            {sessionRole}
+            <RefreshCw className="w-4 h-4" />
           </button>
           <button
             type="button"
@@ -305,127 +342,94 @@ export const LiveVideoScreen: React.FC<LiveVideoModuleProps> = ({
       </header>
 
       <div className="flex-1 overflow-y-auto px-3.5 py-3 space-y-3 no-scrollbar">
-        {/* Featured VidMate LIVE Video Broadcast Hero */}
-        <button
-          type="button"
-          onClick={() => void handleWatchStream(VIDEO_LIVE_STREAMS[0])}
-          className="w-full relative h-28 rounded-2xl overflow-hidden border border-[#ff3a4a]/60 shadow-[0_0_24px_rgba(229,9,20,0.3)] flex items-center justify-center text-left"
-        >
+        {/* VidMate LIVE Broadcast Hero */}
+        <div className="w-full relative h-28 rounded-2xl overflow-hidden border border-[#ff3a4a]/60 shadow-[0_0_24px_rgba(229,9,20,0.3)] flex items-center justify-between px-4">
           <SilkBackdrop variant="banner" />
-          <div className="relative z-10 flex items-center justify-between w-full px-4">
-            <div className="scale-[0.68] -ml-4">
-              <VidMateLogo size="sm" showLiveBadge />
-            </div>
-            <div className="text-right">
-              <div className="text-xs font-extrabold text-[#FFE07D]">
-                Live Video Streams
-              </div>
-              <div className="text-[10px] text-zinc-200 mt-0.5">
-                Tap any stream to watch
-              </div>
-            </div>
+          <div className="relative z-10 scale-[0.68] -ml-4">
+            <VidMateLogo size="sm" showLiveBadge />
           </div>
-        </button>
-
-        {/* 2-Column Video Live Stream Feed (Zero Room cards/seats) */}
-        <div className="grid grid-cols-2 gap-2.5">
-          {visibleStreams.map((stream) => (
+          <div className="relative z-10 text-right space-y-1.5">
+            <div className="text-xs font-extrabold text-[#FFE07D]">
+              Live Video Broadcasts
+            </div>
             <button
-              key={stream.id}
               type="button"
-              onClick={() => void handleWatchStream(stream)}
-              className="relative aspect-[3/3.8] rounded-2xl overflow-hidden border border-[#ff3a4a]/50 shadow-[0_0_16px_rgba(229,9,20,0.2)] group text-left"
+              onClick={() => void handleStartBroadcast()}
+              className="px-3 py-1 rounded-full vm-gloss-red text-[10px] font-bold text-white"
             >
-              <img
-                src={stream.thumbnail}
-                alt={stream.hostName}
-                referrerPolicy="no-referrer"
-                className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-              />
-              <div className="absolute inset-0 bg-gradient-to-b from-black/50 via-transparent to-black/90" />
-
-              <div className="absolute top-2 left-2 right-2 flex items-center justify-between gap-1">
-                <span className="px-1.5 py-0.5 rounded bg-[#E50914] text-[9px] font-extrabold text-white tracking-wider">
-                  LIVE VIDEO
-                </span>
-                <span className="px-1.5 py-0.5 rounded-full bg-black/65 text-[10px] font-semibold text-white flex items-center gap-1 font-mono-num">
-                  <Flame className="w-2.5 h-2.5 text-[#FF3847]" />
-                  {stream.viewers}
-                </span>
-              </div>
-
-              <div className="absolute bottom-2 left-2 right-2 space-y-0.5">
-                <div className="text-[10px] font-semibold text-pink-200 truncate">
-                  {stream.title}
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <img
-                    src={stream.avatar}
-                    alt={stream.hostName}
-                    referrerPolicy="no-referrer"
-                    className="w-5 h-5 rounded-full object-cover border border-[#F5B82E]"
-                  />
-                  <span className="text-xs font-bold text-white truncate">
-                    {stream.hostName}
-                  </span>
-                  <VerifiedBadge className="w-3 h-3 shrink-0" />
-                </div>
-              </div>
+              Start Your Live
             </button>
-          ))}
-        </div>
-      </div>
-
-      {/* Role & Permissions Selector Modal for testing VIEWER vs HOST vs CO_HOST vs MODERATOR vs GUEST */}
-      {showRoleModal && (
-        <div className="absolute inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full vm-card-gold rounded-3xl p-4 space-y-3">
-            <div className="flex items-center justify-between">
-              <span className="text-sm font-display font-bold text-[#FFE07D] flex items-center gap-1.5">
-                <Shield className="w-4 h-4" /> Test Role Permissions
-              </span>
-              <button
-                type="button"
-                onClick={() => setShowRoleModal(false)}
-                className="w-7 h-7 rounded-full bg-white/10 flex items-center justify-center text-white"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <p className="text-[11px] text-zinc-300">
-              Select a role to launch a Video Live stream with server-enforced permissions:
-            </p>
-            <div className="grid grid-cols-2 gap-2">
-              {(
-                [
-                  { role: 'VIEWER', desc: 'Clean Viewer UI only' },
-                  { role: 'HOST', desc: 'Full 16 Host Controls' },
-                  { role: 'CO_HOST', desc: 'Granted Host tools only' },
-                  { role: 'MODERATOR', desc: 'Moderation tools only' },
-                  { role: 'GUEST', desc: 'Cam/Mic after Host approval' },
-                ] as { role: SystemRole; desc: string }[]
-              ).map((item) => (
-                <button
-                  key={item.role}
-                  type="button"
-                  onClick={() => {
-                    setShowRoleModal(false);
-                    if (item.role === 'HOST') {
-                      void handleStartBroadcast();
-                    } else {
-                      void handleWatchStream(VIDEO_LIVE_STREAMS[1], item.role);
-                    }
-                  }}
-                  className="vm-card rounded-2xl p-2.5 text-left hover:brightness-125"
-                >
-                  <div className="text-xs font-extrabold text-white">{item.role}</div>
-                  <div className="text-[10px] text-zinc-400">{item.desc}</div>
-                </button>
-              ))}
-            </div>
           </div>
         </div>
-      )}
+
+        {loading ? (
+          <div className="py-12 text-center text-xs text-zinc-400">
+            Loading active broadcasts...
+          </div>
+        ) : visibleStreams.length === 0 ? (
+          <div className="vm-card rounded-2xl p-6 text-center space-y-2.5">
+            <Radio className="w-8 h-8 text-[#FF3847] mx-auto" />
+            <div className="text-sm font-bold text-white">No Live Video Broadcasts Yet</div>
+            <p className="text-[11px] text-zinc-400">
+              Only active hosts appear here. Tap Go Live to start broadcasting with real camera and audio.
+            </p>
+            <button
+              type="button"
+              onClick={() => void handleStartBroadcast()}
+              className="px-5 py-2 rounded-full vm-gloss-red text-xs font-bold text-white"
+            >
+              Go Live Now
+            </button>
+          </div>
+        ) : (
+          <div className="grid grid-cols-2 gap-2.5">
+            {visibleStreams.map((stream) => (
+              <button
+                key={stream.id}
+                type="button"
+                onClick={() => void handleWatchStream(stream)}
+                className="relative aspect-[3/3.8] rounded-2xl overflow-hidden border border-[#ff3a4a]/50 shadow-[0_0_16px_rgba(229,9,20,0.2)] group text-left"
+              >
+                <img
+                  src={stream.thumbnail}
+                  alt={stream.hostName}
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                />
+                <div className="absolute inset-0 bg-gradient-to-b from-black/50 via-transparent to-black/90" />
+
+                <div className="absolute top-2 left-2 right-2 flex items-center justify-between gap-1">
+                  <span className="px-1.5 py-0.5 rounded bg-[#E50914] text-[9px] font-extrabold text-white tracking-wider">
+                    LIVE VIDEO
+                  </span>
+                  <span className="px-1.5 py-0.5 rounded-full bg-black/65 text-[10px] font-semibold text-white flex items-center gap-1 font-mono-num">
+                    <Flame className="w-2.5 h-2.5 text-[#FF3847]" />
+                    {stream.viewers}
+                  </span>
+                </div>
+
+                <div className="absolute bottom-2 left-2 right-2 space-y-0.5">
+                  <div className="text-[10px] font-semibold text-pink-200 truncate">
+                    {stream.title}
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <img
+                      src={stream.avatar}
+                      alt={stream.hostName}
+                      referrerPolicy="no-referrer"
+                      className="w-5 h-5 rounded-full object-cover border border-[#F5B82E]"
+                    />
+                    <span className="text-xs font-bold text-white truncate">
+                      {stream.hostName}
+                    </span>
+                    <VerifiedBadge className="w-3 h-3 shrink-0" />
+                  </div>
+                </div>
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
     </div>
   );
 };
@@ -444,9 +448,11 @@ interface VideoLiveStageProps {
     grants?: CoHostGrants,
     guestApproved?: boolean
   ) => Promise<void>;
+  onMinimize: () => void;
   onExit: () => void;
   onSpendCoins: (gift: GiftItem, count?: number) => boolean;
   onNavigate: (screen: ScreenId) => void;
+  onViewProfile?: (userId: string) => void;
 }
 
 const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
@@ -459,65 +465,43 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
   guestApproved,
   onGuestApprovedChange,
   onRoleChange,
+  onMinimize,
   onExit,
   onSpendCoins,
   onNavigate,
+  onViewProfile,
 }) => {
-  // Effective permission flags — Host tools strictly invisible for VIEWER!
-  const isHost = sessionRole === 'HOST' && (isOwnBroadcast || stream.hostId === user.id);
-  const isCoHost = sessionRole === 'CO_HOST';
-  const isModerator = sessionRole === 'MODERATOR';
+  const isHost = sessionRole === 'HOST' && (isOwnBroadcast || stream.hostId === user.id || (Boolean(user.uid) && stream.hostId === user.uid));
   const isApprovedGuest = sessionRole === 'GUEST' && guestApproved;
+  const canManageGuests = isHost || (sessionRole === 'CO_HOST' && coHostGrants.canManageGuests);
 
-  const canControlCamera = isHost;
-  const canControlMic = isHost || (isCoHost && coHostGrants.canManageMics);
-  const canSwitchCamera = isHost;
-  const canUseBeautyAndEffects = isHost;
-  const canUseVoiceChanger = isHost;
-  const canEndOrStartLive = isHost;
-  const canManageTitleCover = isHost || (isCoHost && coHostGrants.canEditTitle);
-  const canManageGuests = isHost || (isCoHost && coHostGrants.canManageGuests);
-  const canModerateViewers =
-    isHost || isModerator || (isCoHost && coHostGrants.canModerateChat);
-  const canViewLiveStats = isHost;
-
-  // Broadcast & Media States
-  const [liveActive, setLiveActive] = useState(true);
+  const [liveActive, setLiveActive] = useState(stream.isLive !== false);
   const [liveTitle, setLiveTitle] = useState(stream.title);
-  const [coverTheme, setCoverTheme] = useState<(typeof COVER_THEMES)[number]>('Crimson Studio');
   const [cameraOn, setCameraOn] = useState(true);
   const [micOn, setMicOn] = useState(true);
+  const [speakerMuted, setSpeakerMuted] = useState(false);
   const [cameraFront, setCameraFront] = useState(true);
+  const [localPreviewActive, setLocalPreviewActive] = useState(false);
+  const [cameraPermDenied, setCameraPermDenied] = useState(false);
   const [guestCamOn, setGuestCamOn] = useState(true);
   const [guestMicOn, setGuestMicOn] = useState(true);
 
-  // Beauty, Video Effects, Voice Changer
-  const [beautyFilter, setBeautyFilter] = useState<(typeof BEAUTY_FILTERS)[number]['id']>('Natural');
-  const [beautyLevel, setBeautyLevel] = useState(75);
-  const [videoEffect, setVideoEffect] = useState<(typeof VIDEO_EFFECTS)[number]>('None');
-  const [voicePreset, setVoicePreset] = useState<(typeof VOICE_CHANGER_PRESETS)[number]>('Original');
-  const [voicePitch, setVoicePitch] = useState(50);
-  const [voiceEffectLevel, setVoiceEffectLevel] = useState(65);
+  const liveVideoContainerRef = useRef<HTMLDivElement | null>(null);
+  const liveGuestSelfRef = useRef<HTMLDivElement | null>(null);
+  const minimizingRef = useRef(false);
+  const [rtcSnapshot, setRtcSnapshot] = useState<RtcStatusSnapshot | null>(null);
 
-  // Viewer Interaction States
   const [following, setFollowing] = useState(false);
-  const [viewerCount, setViewerCount] = useState(12840);
-  const [likesCount, setLikesCount] = useState(256800);
-  const [floatingHearts, setFloatingHearts] = useState<{ id: number; x: number; y: number }[]>([]);
-  const lastTapRef = useRef<number>(0);
+  const [viewerCount, setViewerCount] = useState(Math.max(1, stream.viewerCount || 1));
   const [requestedToJoin, setRequestedToJoin] = useState(false);
-  const [hostBlockedByViewer, setHostBlockedByViewer] = useState(false);
 
-  // Live Comments & Gift Animations
-  const [comments, setComments] = useState([
-    { id: 'c1', user: 'Zain', text: 'Amazing stream! 🔥', badge: '🦁' },
-    { id: 'c2', user: 'Arslan', text: 'So good ❤️', badge: '🔥' },
-    { id: 'c3', user: 'Ayesha', text: 'Royal vibes ✨', badge: '💜' },
-  ]);
+  const [comments, setComments] = useState<
+    Array<{ id: string; user: string; text: string; badge?: string }>
+  >([]);
   const [commentDraft, setCommentDraft] = useState('');
   const [giftBanner, setGiftBanner] = useState<
-    { id: number; sender: string; giftName: string; qty: number; art: GiftItem['art'] }[]
-  >([{ id: 1, sender: 'Ali_Raj', giftName: 'Galaxy', qty: 1, art: 'wings' }]);
+    { id: number; sender: string; giftName: string; qty: number; art: GiftItem['art']; avatar?: string }[]
+  >([]);
   const [fullScreenGift, setFullScreenGift] = useState<{
     gift: GiftItem;
     sender: string;
@@ -525,53 +509,116 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
     key: number;
   } | null>(null);
 
-  // Host Guest & Viewer Management Lists
-  const [guestRequests, setGuestRequests] = useState([
-    { id: 'u-ali', name: 'Ali_Raj', avatar: PORTRAITS.ali },
-    { id: 'u-zain', name: 'Zain', avatar: PORTRAITS.zain },
-  ]);
-  const [activeGuests, setActiveGuests] = useState<
-    { id: string; name: string; avatar: string; muted: boolean }[]
+  const [guestRequests, setGuestRequests] = useState<
+    { userId: string; username: string; avatar?: string }[]
   >([]);
-  const [viewerRoster, setViewerRoster] = useState([
-    { id: 'v-1', name: 'Ali_Raj', avatar: PORTRAITS.ali, muted: false, blocked: false },
-    { id: 'v-2', name: 'Zain', avatar: PORTRAITS.zain, muted: false, blocked: false },
-    { id: 'v-3', name: 'Mehak 💕', avatar: PORTRAITS.mehak, muted: false, blocked: false },
-  ]);
+  const [activeGuests, setActiveGuests] = useState<
+    { userId: string; username: string; avatar?: string; muted: boolean; camOn: boolean }[]
+  >([]);
+  const [registeredUsers, setRegisteredUsers] = useState<ServerUserProfile[]>([]);
 
-  // Live Statistics (Host only)
-  const [liveSeconds, setLiveSeconds] = useState(42);
-  const [giftsEarnedCoins, setGiftsEarnedCoins] = useState(14500);
-
-  // Active Sheets
   const [activeSheet, setActiveSheet] = useState<
-    | null
-    | 'hostSettings'
-    | 'beauty'
-    | 'voice'
-    | 'guests'
-    | 'viewers'
-    | 'stats'
-    | 'gifts'
-    | 'hostProfile'
-    | 'reportBlock'
-    | 'roleSwitcher'
+    null | 'hostTitle' | 'guests' | 'gifts' | 'hostProfile' | 'confirmEnd'
   >(null);
   const [toast, setToast] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!isHost || !liveActive) return;
-    const t = setInterval(() => setLiveSeconds((s) => s + 1), 1000);
-    return () => clearInterval(t);
-  }, [isHost, liveActive]);
 
   const notify = (msg: string) => {
     setToast(msg);
     setTimeout(() => setToast(null), 2000);
   };
 
-  const formatCompact = (n: number) =>
-    n >= 1000 ? `${(n / 1000).toFixed(1)}K` : String(n);
+  // Join Agora RTC live channel (with native MediaStream camera preview fallback for publishers)
+  useEffect(() => {
+    let active = true;
+    minimizingRef.current = false;
+    void agoraService.joinVideoLive({
+      streamId: stream.backendStreamId,
+      hostId: stream.hostId,
+      canPublish: isHost || isApprovedGuest,
+      isHost,
+      videoContainer: liveVideoContainerRef.current,
+      qualityMode: 'HD',
+      onStatusChange: (snap) => {
+        if (!active) return;
+        setRtcSnapshot(snap);
+        if (typeof snap.localPreviewActive === 'boolean') {
+          setLocalPreviewActive(snap.localPreviewActive);
+        }
+        if (typeof snap.permissionDenied === 'boolean') {
+          setCameraPermDenied(snap.permissionDenied);
+        }
+        if ((isHost || isApprovedGuest) && typeof snap.cameraOn === 'boolean' && snap.permissionDenied) {
+          setCameraOn(snap.cameraOn);
+          setGuestCamOn(snap.cameraOn);
+        }
+        if (typeof snap.speakerMuted === 'boolean') {
+          setSpeakerMuted(snap.speakerMuted);
+        }
+        if (snap.facingMode) {
+          setCameraFront(snap.facingMode === 'user');
+        }
+      },
+    });
+    return () => {
+      active = false;
+      if (!minimizingRef.current) {
+        void agoraService.leaveVideoLive();
+      }
+    };
+  }, [stream.backendStreamId, stream.hostId, isHost, isApprovedGuest]);
+
+  useEffect(() => {
+    if (liveVideoContainerRef.current) {
+      agoraService.attachVideoContainer(liveVideoContainerRef.current);
+    }
+    if (isApprovedGuest && !isHost && liveGuestSelfRef.current) {
+      agoraService.attachLiveGuestSelfContainer(liveGuestSelfRef.current);
+    }
+  }, [cameraOn, guestCamOn, isHost, isApprovedGuest, rtcSnapshot?.remoteCount, localPreviewActive]);
+
+  // Poll live stream state from server so comments, guest approvals, camera/flip state, viewer count, and host-end stay real
+  useEffect(() => {
+    let cancelled = false;
+    const syncStream = async () => {
+      const list = await fetchActiveLiveStreams();
+      if (cancelled) return;
+      const found = list.find((s) => s.id === stream.backendStreamId);
+      if (!found || !found.isLive) {
+        if (!isHost && liveActive) {
+          setLiveActive(false);
+          notify('Host ended the live broadcast');
+          setTimeout(() => onExit(), 1200);
+        }
+        return;
+      }
+      setViewerCount(Math.max(1, found.viewers || 1));
+      setLiveTitle(found.title);
+      setComments(found.comments || []);
+      setGuestRequests(found.guestRequests || []);
+      setActiveGuests(found.approvedGuests || []);
+      if (!isHost) {
+        setCameraOn(found.hostCamOn !== false);
+        setCameraFront(found.cameraFacing !== 'environment');
+      }
+      const amGuest = found.approvedGuests.some((g) => g.userId === user.id);
+      if (amGuest && !guestApproved && !isHost) {
+        onGuestApprovedChange(true);
+        void onRoleChange('GUEST', undefined, true);
+      }
+    };
+    void syncStream();
+    const timer = setInterval(() => void syncStream(), 3000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [stream.backendStreamId, isHost, liveActive, user.id, guestApproved]);
+
+  useEffect(() => {
+    if (activeSheet === 'guests' && canManageGuests) {
+      void searchRegisteredUsersApi('').then(setRegisteredUsers);
+    }
+  }, [activeSheet, canManageGuests]);
 
   const runServerLiveAction = async (
     action: string,
@@ -579,42 +626,28 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
   ): Promise<boolean> => {
     const res = await dispatchLiveAction(stream.backendStreamId, action, payload);
     if (!res.ok) {
-      notify(res.error || `Forbidden (${res.status})`);
+      notify(res.error || `Action blocked (${res.status})`);
       return false;
+    }
+    if (res.stream) {
+      setComments(res.stream.comments || []);
+      setGuestRequests(res.stream.guestRequests || []);
+      setActiveGuests(res.stream.approvedGuests || []);
+      setViewerCount(Math.max(1, res.stream.viewers || 1));
     }
     return true;
   };
 
-  // Double-Tap to Like (Single tap NEVER triggers like)
-  const handleVideoTap = (e: React.MouseEvent<HTMLDivElement>) => {
-    const now = Date.now();
-    const diff = now - lastTapRef.current;
-    if (diff > 0 && diff < 280) {
-      const rect = e.currentTarget.getBoundingClientRect();
-      const x = e.clientX - rect.left;
-      const y = e.clientY - rect.top;
-      const heartId = now;
-      setLikesCount((c) => c + 1);
-      setFloatingHearts((prev) => [...prev.slice(-6), { id: heartId, x, y }]);
-      void dispatchLiveAction(stream.backendStreamId, 'like');
-      setTimeout(() => {
-        setFloatingHearts((prev) => prev.filter((h) => h.id !== heartId));
-      }, 1100);
-      lastTapRef.current = 0;
-    } else {
-      lastTapRef.current = now;
-    }
-  };
-
-  const handleSendComment = (e: React.FormEvent) => {
+  const handleSendComment = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!commentDraft.trim()) return;
-    setComments((prev) => [
-      ...prev.slice(-8),
-      { id: `c-${Date.now()}`, user: user.name, text: commentDraft.trim(), badge: '✨' },
-    ]);
+    const text = commentDraft.trim();
+    if (!text) return;
     setCommentDraft('');
-    void dispatchLiveAction(stream.backendStreamId, 'comment');
+    setComments((prev) => [
+      ...prev.slice(-30),
+      { id: `lc-${Date.now()}`, user: user.name, text, badge: '✨' },
+    ]);
+    await dispatchLiveAction(stream.backendStreamId, 'comment', { text });
   };
 
   const handleSendGift = (gift: GiftItem, qty = 1) => {
@@ -625,10 +658,16 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
       setTimeout(() => onNavigate('wallet'), 700);
       return;
     }
-    setGiftsEarnedCoins((c) => c + gift.price * qty);
     setGiftBanner((prev) => [
       ...prev.slice(-1),
-      { id: Date.now(), sender: user.name, giftName: gift.name, qty, art: gift.art },
+      {
+        id: Date.now(),
+        sender: user.name,
+        giftName: gift.name,
+        qty,
+        art: gift.art,
+        avatar: user.avatar,
+      },
     ]);
     setFullScreenGift({ gift, sender: user.name, qty, key: Date.now() });
     setTimeout(() => setFullScreenGift(null), 2300);
@@ -636,121 +675,129 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
     void dispatchLiveAction(stream.backendStreamId, 'gift', { giftId: gift.id });
   };
 
-  const activeFilterCss =
-    BEAUTY_FILTERS.find((f) => f.id === beautyFilter)?.css || BEAUTY_FILTERS[0].css;
+  const handleViewerLeave = async () => {
+    await leaveLiveStreamApi(stream.backendStreamId).catch(() => {});
+    onExit();
+  };
 
-  const durationFormatted = `${String(Math.floor(liveSeconds / 60)).padStart(
-    2,
-    '0'
-  )}:${String(liveSeconds % 60).padStart(2, '0')}`;
+  const handleHostEndConfirmed = async () => {
+    const res = await endLiveStreamApi(stream.backendStreamId);
+    if (!res.ok) {
+      notify(res.error || 'Only the host can end this broadcast');
+      return;
+    }
+    setLiveActive(false);
+    setActiveSheet(null);
+    notify('Broadcast ended');
+    onExit();
+  };
 
-  if (hostBlockedByViewer) {
-    return (
-      <div className="flex-1 flex flex-col items-center justify-center bg-[#060204] p-6 text-center space-y-3">
-        <Ban className="w-10 h-10 text-[#FF3847]" />
-        <h3 className="text-sm font-bold text-white">Creator Blocked</h3>
-        <p className="text-xs text-zinc-400">
-          You will no longer see {stream.hostName}&apos;s live broadcasts.
-        </p>
-        <button
-          type="button"
-          onClick={onExit}
-          className="px-5 py-2 rounded-full vm-gloss-red text-xs font-bold text-white"
-        >
-          Back to Live Feed
-        </button>
-      </div>
-    );
-  }
+  const formatCompact = (n: number) =>
+    n >= 1000 ? `${(n / 1000).toFixed(1)}K` : String(n);
 
   return (
     <div className="relative flex-1 flex flex-col bg-black overflow-hidden select-none">
-      {/* FULL-SCREEN LIVE VIDEO LAYER */}
-      <div
-        onClick={handleVideoTap}
-        className="absolute inset-0 z-0 cursor-pointer overflow-hidden"
-      >
-        {cameraOn ? (
+      {/* FULL-SCREEN LIVE VIDEO LAYER (Video container stays mounted so toggling Camera Off -> On never loses track) */}
+      <div className="absolute inset-0 z-0 overflow-hidden bg-[#090205]">
+        {cameraOn && !localPreviewActive && (rtcSnapshot?.remoteCount || 0) === 0 && (
           <img
             src={stream.thumbnail}
             alt={stream.hostName}
             referrerPolicy="no-referrer"
-            className={`w-full h-full object-cover transition-all duration-300 ${
-              canUseBeautyAndEffects ? activeFilterCss : ''
-            } ${!cameraFront ? 'scale-x-[-1]' : ''}`}
+            className={`w-full h-full object-cover ${!cameraFront ? 'scale-x-[-1]' : ''}`}
           />
-        ) : (
-          <div className="w-full h-full bg-[#090205] flex flex-col items-center justify-center gap-2">
-            <VideoOff className="w-10 h-10 text-[#FF3847]" />
-            <span className="text-xs font-semibold text-zinc-300">Camera Off</span>
-          </div>
         )}
-
-        {/* Cover Theme & Video Effects Tint */}
         <div
-          className={`absolute inset-0 pointer-events-none ${
-            videoEffect === 'Royal Crimson'
-              ? 'bg-red-900/20'
-              : videoEffect === 'Neon Pulse'
-              ? 'bg-purple-800/20'
-              : ''
+          ref={liveVideoContainerRef}
+          className={`absolute inset-0 pointer-events-none transition-opacity duration-200 ${
+            cameraOn ? 'opacity-100' : 'opacity-0'
           }`}
         />
-        <div className="absolute inset-0 bg-gradient-to-b from-black/75 via-transparent to-black/90 pointer-events-none" />
-
-        {beautyFilter === 'Butterfly' && (
-          <div className="absolute inset-0 pointer-events-none flex items-center justify-around opacity-65">
-            <span className="text-3xl animate-pulse">🦋</span>
-            <span className="text-2xl animate-bounce">🦋</span>
+        {!cameraOn && (
+          <div className="absolute inset-0 bg-[#090205] flex flex-col items-center justify-center gap-2.5 z-10 px-6 text-center">
+            <VideoOff className="w-10 h-10 text-[#FF3847]" />
+            <span className="text-xs font-semibold text-zinc-300">
+              {cameraPermDenied && (isHost || isApprovedGuest)
+                ? 'Camera permission denied in browser'
+                : 'Camera Off'}
+            </span>
+            {cameraPermDenied && (isHost || isApprovedGuest) && (
+              <button
+                type="button"
+                onClick={async () => {
+                  const res = await agoraService.setLiveCameraEnabled(true);
+                  setCameraOn(res.cameraOn);
+                  setGuestCamOn(res.cameraOn);
+                  setLocalPreviewActive(res.previewActive);
+                  setCameraPermDenied(Boolean(res.permissionDenied));
+                  if (res.ok) {
+                    notify('Camera enabled');
+                    await runServerLiveAction(isHost ? 'toggle_camera' : 'guest_camera', {
+                      enabled: true,
+                    });
+                  } else if (res.error) {
+                    notify(res.error);
+                  }
+                }}
+                className="px-4 py-1.5 rounded-full vm-gloss-red text-[11px] font-bold text-white"
+              >
+                Allow Camera & Retry
+              </button>
+            )}
           </div>
         )}
-
-        {floatingHearts.map((h) => (
-          <div
-            key={h.id}
-            style={{ left: h.x - 20, top: h.y - 20 }}
-            className="absolute z-30 pointer-events-none animate-vm-float-gift"
-          >
-            <Heart className="w-10 h-10 fill-[#FF2436] text-[#FF8593] drop-shadow-[0_0_16px_#FF2436]" />
-          </div>
-        ))}
+        <div className="absolute inset-0 bg-gradient-to-b from-black/75 via-transparent to-black/90 pointer-events-none z-10" />
       </div>
 
-      {/* TOP HEADER (Viewer sees Host Profile + Follow + Viewer Count + Close; Host sees live status too) */}
+      {/* TOP HEADER — Host Profile, Viewer Count, Minimize, Leave / End */}
       <header className="relative z-20 px-3 pt-2.5 space-y-1.5">
         <div className="flex items-center justify-between gap-2">
-          {/* Host Profile Pill — clickable to View Host Profile */}
+          {/* Host Profile Pill */}
           <div className="flex items-center gap-1.5 pl-1 pr-1.5 py-1 rounded-full bg-black/60 border border-white/20 backdrop-blur-sm min-w-0">
             <button
               type="button"
-              onClick={() => setActiveSheet('hostProfile')}
+              onClick={() => {
+                if (onViewProfile && stream.hostId) {
+                  minimizingRef.current = true;
+                  onMinimize();
+                  onViewProfile(stream.hostId);
+                } else {
+                  setActiveSheet('hostProfile');
+                }
+              }}
               className="flex items-center gap-1.5 min-w-0 text-left"
             >
               <img
-                src={stream.avatar}
+                src={stream.avatar || DEFAULT_AVATAR_SVG}
                 alt={stream.hostName}
                 referrerPolicy="no-referrer"
                 className="w-8 h-8 rounded-full object-cover border border-[#F5B82E]"
               />
               <div className="min-w-0 pr-1">
                 <div className="flex items-center gap-1">
-                  <span className="text-[11px] font-bold text-white truncate max-w-[78px]">
+                  <span className="text-[11px] font-bold text-white truncate max-w-[82px]">
                     {stream.hostName}
                   </span>
                   <VerifiedBadge className="w-3 h-3" />
                 </div>
-                <div className="text-[9px] text-zinc-300 font-mono-num">
-                  ❤️ {formatCompact(likesCount)}
+                <div className="text-[9px] text-zinc-300 truncate max-w-[90px]">
+                  {liveTitle}
                 </div>
               </div>
             </button>
 
-            {!isHost && (
+            {!isHost && stream.hostId !== user.id && (
               <button
                 type="button"
                 onClick={async () => {
-                  await runServerLiveAction('follow');
-                  setFollowing(!following);
+                  const next = !following;
+                  const res = await toggleFollowApi(stream.hostId, next, stream.hostName);
+                  if (!res.ok) {
+                    notify(res.error || 'Could not update follow');
+                    return;
+                  }
+                  void toggleFollowInFirestore(stream.hostId, stream.hostName, next);
+                  setFollowing(next);
                 }}
                 className={`px-2.5 py-1 rounded-full text-[10px] font-bold whitespace-nowrap ${
                   following ? 'vm-gloss-dark-btn text-white' : 'vm-gloss-red text-white'
@@ -766,55 +813,134 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
               <Users className="w-3 h-3 text-zinc-300" />
               <span>{formatCompact(viewerCount)}</span>
             </div>
+
+            {!isHost && (
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !speakerMuted;
+                  setSpeakerMuted(next);
+                  void agoraService.setLiveSpeakerMuted(next);
+                  notify(next ? 'Stream audio muted' : 'Stream audio unmuted');
+                }}
+                aria-label={speakerMuted ? 'Unmute Live Audio' : 'Mute Live Audio'}
+                className={`w-7 h-7 rounded-full border flex items-center justify-center ${
+                  speakerMuted
+                    ? 'bg-zinc-900 border-red-400/60 text-red-300'
+                    : 'bg-black/60 border-white/20 text-white'
+                }`}
+              >
+                {speakerMuted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
+              </button>
+            )}
+
             <button
               type="button"
-              onClick={() => setActiveSheet('roleSwitcher')}
-              className="px-2 py-1 rounded-full bg-black/65 border border-[#F5B82E]/50 text-[9px] font-bold text-[#FFE07D]"
+              onClick={() => {
+                minimizingRef.current = true;
+                onMinimize();
+              }}
+              aria-label="Minimize Live"
+              title="Minimize Live"
+              className="w-7 h-7 rounded-full bg-black/60 border border-white/20 flex items-center justify-center text-white hover:border-[#F5B82E]"
             >
-              {sessionRole}
+              <Minimize2 className="w-3.5 h-3.5" />
             </button>
-            <button
-              type="button"
-              onClick={onExit}
-              aria-label="Exit Live Stream"
-              className="w-7 h-7 rounded-full bg-black/60 border border-white/20 flex items-center justify-center text-white"
-            >
-              <X className="w-4 h-4" />
-            </button>
+
+            {isHost ? (
+              <button
+                type="button"
+                onClick={() => setActiveSheet('confirmEnd')}
+                aria-label="End Live Broadcast"
+                className="px-2.5 py-1 rounded-full vm-gloss-red text-[10px] font-extrabold text-white flex items-center gap-1"
+              >
+                <X className="w-3 h-3" />
+                <span>End</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void handleViewerLeave()}
+                aria-label="Leave Live Broadcast"
+                className="px-2.5 py-1 rounded-full bg-black/70 border border-white/25 text-[10px] font-bold text-white flex items-center gap-1"
+              >
+                <LogOut className="w-3 h-3" />
+                <span>Leave</span>
+              </button>
+            )}
           </div>
         </div>
 
-        {/* Stream Title + Live Status */}
+        {/* RTC Status & Autoplay Resume Pill */}
         <div className="flex items-center justify-between gap-2">
-          <span className="px-2.5 py-0.5 rounded-full bg-black/55 border border-[#F5B82E]/40 text-[10px] font-bold text-[#FFE07D] truncate max-w-[230px]">
-            {liveActive ? liveTitle : 'Broadcast Ended'}
-          </span>
+          <div className="flex items-center gap-1.5">
+            <span
+              className={`px-2 py-0.5 rounded-full text-[9px] font-bold border ${
+                cameraPermDenied && (isHost || isApprovedGuest)
+                  ? 'bg-amber-950/80 border-amber-400/50 text-amber-200'
+                  : rtcSnapshot?.status === 'connected'
+                  ? 'bg-emerald-950/80 border-emerald-400/50 text-emerald-300'
+                  : localPreviewActive && cameraOn
+                  ? 'bg-emerald-950/80 border-emerald-400/50 text-emerald-300'
+                  : rtcSnapshot?.status === 'unconfigured'
+                  ? 'bg-amber-950/80 border-amber-400/50 text-amber-200'
+                  : 'bg-black/65 border-white/20 text-zinc-300'
+              }`}
+            >
+              {cameraPermDenied && (isHost || isApprovedGuest)
+                ? 'Camera Permission Required'
+                : rtcSnapshot?.status === 'connected'
+                ? 'Agora Live Connected'
+                : localPreviewActive && cameraOn
+                ? `Live Camera (${cameraFront ? 'Front' : 'Rear'})`
+                : rtcSnapshot?.status === 'unconfigured'
+                ? 'Agora Keys Required for Remote Broadcast'
+                : rtcSnapshot?.status === 'connecting'
+                ? 'Connecting Agora...'
+                : sessionRole}
+            </span>
+            {rtcSnapshot?.autoplayBlocked && (
+              <button
+                type="button"
+                onClick={() => void agoraService.resumeAudioPlayback()}
+                className="px-2 py-0.5 rounded-full vm-gloss-gold text-[9px] font-extrabold animate-pulse"
+              >
+                Tap for Audio
+              </button>
+            )}
+          </div>
           {isHost && (
-            <span className="px-2 py-0.5 rounded-full bg-[#E50914] text-[9px] font-extrabold text-white font-mono-num">
-              LIVE · {durationFormatted}
+            <span className="px-2 py-0.5 rounded-full bg-[#E50914] text-[9px] font-extrabold text-white">
+              {cameraOn ? `HOST · ${cameraFront ? 'Front' : 'Rear'}` : 'HOST · Cam Off'}
             </span>
           )}
         </div>
       </header>
 
-      {/* ACTIVE GUEST VIDEO SLOTS (if Host approved guests) */}
+      {/* ACTIVE GUEST VIDEO SLOTS */}
       {(activeGuests.length > 0 || isApprovedGuest) && (
         <div className="relative z-20 self-start ml-3 mt-2 flex flex-col gap-1.5">
           {isApprovedGuest && (
             <div className="w-20 h-24 rounded-xl overflow-hidden border border-emerald-400 bg-black/80 relative">
               {guestCamOn ? (
-                <img
-                  src={user.avatar}
-                  alt={user.name}
-                  referrerPolicy="no-referrer"
-                  className="w-full h-full object-cover"
-                />
+                <>
+                  <img
+                    src={user.avatar || DEFAULT_AVATAR_SVG}
+                    alt={user.name}
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover"
+                  />
+                  <div
+                    ref={liveGuestSelfRef}
+                    className="absolute inset-0 pointer-events-none"
+                  />
+                </>
               ) : (
                 <div className="w-full h-full flex items-center justify-center text-[9px] text-zinc-400">
                   Cam Off
                 </div>
               )}
-              <div className="absolute inset-x-0 bottom-0 bg-black/75 px-1 py-0.5 flex items-center justify-between">
+              <div className="absolute inset-x-0 bottom-0 bg-black/75 px-1 py-0.5 flex items-center justify-between z-10">
                 <span className="text-[8px] font-bold text-emerald-300 truncate">
                   Guest: You
                 </span>
@@ -822,119 +948,102 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
               </div>
             </div>
           )}
-          {activeGuests.map((g) => (
-            <div
-              key={g.id}
-              className="w-16 h-20 rounded-xl overflow-hidden border border-[#F5B82E]/70 bg-black/70 relative"
-            >
-              <img
-                src={g.avatar}
-                alt={g.name}
-                referrerPolicy="no-referrer"
-                className="w-full h-full object-cover"
-              />
-              <div className="absolute inset-x-0 bottom-0 bg-black/75 px-1 py-0.5 flex items-center justify-between">
-                <span className="text-[8px] font-bold text-white truncate">{g.name}</span>
-                {g.muted && <MicOff className="w-2.5 h-2.5 text-red-400" />}
+          {activeGuests
+            .filter((g) => g.userId !== user.id)
+            .map((g) => (
+              <div
+                key={g.userId}
+                className="w-16 h-20 rounded-xl overflow-hidden border border-[#F5B82E]/70 bg-black/70 relative"
+              >
+                <img
+                  src={g.avatar || DEFAULT_AVATAR_SVG}
+                  alt={g.username}
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-cover"
+                />
+                {g.camOn !== false && (
+                  <div
+                    ref={(el) => agoraService.attachLiveGuestContainer(g.userId, el)}
+                    className="absolute inset-0 pointer-events-none"
+                  />
+                )}
+                <div className="absolute inset-x-0 bottom-0 bg-black/75 px-1 py-0.5 flex items-center justify-between z-10">
+                  <span className="text-[8px] font-bold text-white truncate">{g.username}</span>
+                  {g.muted && <MicOff className="w-2.5 h-2.5 text-red-400" />}
+                </div>
               </div>
-            </div>
-          ))}
+            ))}
         </div>
       )}
 
-      {/* RIGHT VERTICAL RAIL — Strictly Separated by Role */}
-      <div className="absolute right-2.5 top-28 z-20 flex flex-col items-center gap-2.5">
-        {/* Host-Only Quick Camera Flip & Statistics */}
-        {canSwitchCamera && (
+      {/* APPROVED GUEST PERSONAL MIC / CAMERA / FLIP / LEAVE GUEST RAIL ONLY */}
+      {isApprovedGuest && !isHost && (
+        <div className="absolute right-2.5 top-28 z-20 flex flex-col items-center gap-2.5">
           <button
             type="button"
-            aria-label="Switch Front Back Camera"
-            onClick={() => {
-              setCameraFront(!cameraFront);
-              notify(cameraFront ? 'Back camera active' : 'Front camera active');
+            aria-label="Guest Mic"
+            onClick={async () => {
+              const next = !guestMicOn;
+              const micRes = await agoraService.setLiveMicEnabled(next);
+              if (micRes.error && next) {
+                notify(micRes.error);
+              }
+              setGuestMicOn(micRes.enabled);
+              await runServerLiveAction('guest_mic', { enabled: micRes.enabled });
             }}
-            className="w-9 h-9 rounded-full bg-black/60 border border-white/25 flex items-center justify-center text-white"
+            className={`w-9 h-9 rounded-full border flex items-center justify-center ${
+              guestMicOn ? 'vm-gloss-red border-white/40 text-white' : 'bg-zinc-900 border-red-500 text-red-400'
+            }`}
+          >
+            {guestMicOn ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4" />}
+          </button>
+          <button
+            type="button"
+            aria-label="Guest Camera"
+            onClick={async () => {
+              const next = !guestCamOn;
+              const res = await agoraService.setLiveCameraEnabled(next);
+              setGuestCamOn(res.cameraOn);
+              setLocalPreviewActive(res.previewActive);
+              setCameraPermDenied(Boolean(res.permissionDenied));
+              if (res.error && next) {
+                notify(res.error);
+              }
+              await runServerLiveAction('guest_camera', { enabled: res.cameraOn });
+            }}
+            className={`w-9 h-9 rounded-full border flex items-center justify-center ${
+              guestCamOn ? 'vm-gloss-red border-white/40 text-white' : 'bg-zinc-900 border-red-500 text-red-400'
+            }`}
+          >
+            {guestCamOn ? <VideoIcon className="w-4 h-4" /> : <VideoOff className="w-4 h-4" />}
+          </button>
+          <button
+            type="button"
+            aria-label="Guest Flip Camera"
+            onClick={async () => {
+              const res = await agoraService.flipLiveCamera();
+              setCameraFront(res.facing === 'user');
+              notify(res.message);
+              await runServerLiveAction('guest_flip_camera', { facing: res.facing });
+            }}
+            className="w-9 h-9 rounded-full border bg-black/75 border-white/30 flex items-center justify-center text-white"
           >
             <RefreshCw className="w-4 h-4" />
           </button>
-        )}
-
-        {canViewLiveStats && (
           <button
             type="button"
-            aria-label="Live Statistics"
-            onClick={() => setActiveSheet('stats')}
-            className="w-9 h-9 rounded-full bg-black/60 border border-[#F5B82E]/60 flex items-center justify-center text-[#FFE07D]"
+            onClick={async () => {
+              await runServerLiveAction('leave_guest');
+              onGuestApprovedChange(false);
+              void onRoleChange('VIEWER', undefined, false);
+              notify('Left guest stage');
+            }}
+            className="px-2.5 py-1 rounded-full bg-black/75 border border-red-400/60 text-[9px] font-bold text-red-300"
           >
-            <BarChart3 className="w-4 h-4" />
+            Leave Stage
           </button>
-        )}
-
-        {/* Approved Guest Personal Mic/Camera Controls ONLY */}
-        {isApprovedGuest && (
-          <>
-            <button
-              type="button"
-              aria-label="Guest Mic"
-              onClick={async () => {
-                const ok = await runServerLiveAction('guest_mic');
-                if (ok) setGuestMicOn(!guestMicOn);
-              }}
-              className={`w-9 h-9 rounded-full border flex items-center justify-center ${
-                guestMicOn ? 'vm-gloss-red border-white/40 text-white' : 'bg-zinc-900 border-red-500 text-red-400'
-              }`}
-            >
-              {guestMicOn ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4" />}
-            </button>
-            <button
-              type="button"
-              aria-label="Guest Camera"
-              onClick={async () => {
-                const ok = await runServerLiveAction('guest_camera');
-                if (ok) setGuestCamOn(!guestCamOn);
-              }}
-              className={`w-9 h-9 rounded-full border flex items-center justify-center ${
-                guestCamOn ? 'vm-gloss-red border-white/40 text-white' : 'bg-zinc-900 border-red-500 text-red-400'
-              }`}
-            >
-              {guestCamOn ? <VideoIcon className="w-4 h-4" /> : <VideoOff className="w-4 h-4" />}
-            </button>
-          </>
-        )}
-
-        {/* Viewer-allowed Likes indicator & Share Live */}
-        <div className="flex flex-col items-center">
-          <Heart className="w-7 h-7 fill-[#FF2436] text-[#FF8593] drop-shadow-[0_0_12px_#FF2436]" />
-          <span className="text-[10px] font-extrabold text-white font-mono-num">
-            {formatCompact(likesCount)}
-          </span>
         </div>
-
-        <button
-          type="button"
-          aria-label="Share Live"
-          onClick={async () => {
-            await runServerLiveAction('share');
-            notify('Live stream link copied!');
-          }}
-          className="flex flex-col items-center"
-        >
-          <Share2 className="w-6 h-6 text-white drop-shadow" />
-          <span className="text-[10px] font-extrabold text-white font-mono-num">Share</span>
-        </button>
-
-        {/* Viewer-Only Report & Block button (and Host Profile button) */}
-        {!isHost && (
-          <button
-            type="button"
-            aria-label="Report or Block"
-            onClick={() => setActiveSheet('reportBlock')}
-            className="w-8 h-8 rounded-full bg-black/60 border border-white/25 flex items-center justify-center text-zinc-200"
-          >
-            <Flag className="w-3.5 h-3.5" />
-          </button>
-        )}
-      </div>
+      )}
 
       {/* GIFT BANNER + LIVE COMMENTS */}
       <div className="relative z-20 mt-auto px-3 space-y-1.5">
@@ -944,7 +1053,7 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
             className="inline-flex items-center gap-2 px-2.5 py-1 rounded-full bg-gradient-to-r from-[#4b081b]/90 via-[#2a052e]/85 to-transparent border border-[#F5B82E]/50"
           >
             <img
-              src={PORTRAITS.ali}
+              src={gb.avatar || DEFAULT_AVATAR_SVG}
               alt={gb.sender}
               referrerPolicy="no-referrer"
               className="w-5 h-5 rounded-full object-cover"
@@ -960,46 +1069,46 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
           </div>
         ))}
 
-        <div className="max-h-24 overflow-y-auto space-y-1 pr-14 no-scrollbar">
+        <div className="max-h-28 overflow-y-auto space-y-1 pr-4 no-scrollbar">
           {comments.map((c) => (
             <div key={c.id} className="text-[11px] leading-snug drop-shadow">
-              <span className="mr-1">{c.badge}</span>
-              <span className="font-bold text-[#93C5FD]">{c.user} : </span>
+              {c.badge && <span className="mr-1">{c.badge}</span>}
+              <span className="font-bold text-[#93C5FD]">{c.user}: </span>
               <span className="text-white">{c.text}</span>
             </div>
           ))}
         </div>
       </div>
 
-      {/* COMMENT & INTERACTION BAR */}
+      {/* STRICT VIEWER BAR: Send Message + Gift + Request to Join Live ONLY */}
       <form
         onSubmit={handleSendComment}
-        className="relative z-20 px-3 pt-2 pb-2 flex items-center gap-1.5"
+        className="relative z-20 px-3 pt-2 pb-2.5 flex items-center gap-1.5"
       >
         <div className="flex-1 relative">
           <input
             type="text"
             value={commentDraft}
             onChange={(e) => setCommentDraft(e.target.value)}
-            placeholder="Say something nice..."
+            placeholder="Send message..."
             className="w-full h-9 rounded-full vm-input pl-3.5 pr-8 text-xs text-white placeholder:text-zinc-400"
           />
           <button
             type="button"
             aria-label="Send Quick Reaction"
-            onClick={() =>
+            onClick={async () => {
               setComments((prev) => [
-                ...prev.slice(-8),
-                { id: `em-${Date.now()}`, user: user.name, text: '❤️❤️🔥', badge: '😍' },
-              ])
-            }
+                ...prev.slice(-30),
+                { id: `em-${Date.now()}`, user: user.name, text: '❤️🔥', badge: '✨' },
+              ]);
+              await dispatchLiveAction(stream.backendStreamId, 'comment', { text: '❤️🔥' });
+            }}
             className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-300"
           >
             <Smile className="w-4 h-4" />
           </button>
         </div>
 
-        {/* Viewer Send Gift Button */}
         <button
           type="button"
           aria-label="Send Gifts"
@@ -1009,7 +1118,6 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
           <Gift className="w-4 h-4" />
         </button>
 
-        {/* Viewer Request to Join Live Button (Only for Viewer/unapproved Guest) */}
         {!isHost && !isApprovedGuest && (
           <button
             type="button"
@@ -1017,7 +1125,7 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
               const ok = await runServerLiveAction('request_guest');
               if (ok) {
                 setRequestedToJoin(true);
-                notify('Request to Join Live sent to Host!');
+                notify('Request to join broadcast sent to Host!');
               }
             }}
             className={`px-3 h-9 rounded-full text-[10px] font-extrabold shrink-0 ${
@@ -1027,158 +1135,121 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
             {requestedToJoin ? 'Requested' : '+ Join Live'}
           </button>
         )}
-
-        {/* Moderator-Only Quick Panel Button (NO Camera/Mic/Beauty/Voice/EndLive) */}
-        {(isModerator || (isCoHost && !isHost)) && (
-          <button
-            type="button"
-            onClick={() => setActiveSheet('viewers')}
-            className="px-3 h-9 rounded-full vm-gloss-dark-btn text-[10px] font-bold text-[#FFE07D] shrink-0"
-          >
-            Moderate
-          </button>
-        )}
       </form>
 
-      {/* ================================================================= */}
-      {/* HOST CONTROL BAR — RENDERED ONLY FOR HOST (OR GRANTED CO-HOST TOOLS) */}
-      {/* ZERO OF THESE CONTROLS EXIST IN THE VIEWER DOM                    */}
-      {/* ================================================================= */}
-      {(isHost || isCoHost) && (
+      {/* HOST-ONLY CONTROL BAR (Zero controls rendered in Viewer DOM) */}
+      {isHost && (
         <div className="relative z-20 px-2 py-2 bg-black/85 border-t border-[#ff3a4a]/40 flex items-center justify-around gap-1">
-          {canManageTitleCover && (
-            <button
-              type="button"
-              onClick={() => setActiveSheet('hostSettings')}
-              className="flex flex-col items-center gap-0.5"
-            >
-              <div className="w-8 h-8 rounded-full bg-[#1a050b] border border-[#F5B82E]/50 flex items-center justify-center text-[#FFE07D]">
-                <Crown className="w-3.5 h-3.5" />
-              </div>
-              <span className="text-[9px] text-zinc-200">Settings</span>
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => setActiveSheet('hostTitle')}
+            className="flex flex-col items-center gap-0.5"
+          >
+            <div className="w-8 h-8 rounded-full bg-[#1a050b] border border-[#F5B82E]/50 flex items-center justify-center text-[#FFE07D]">
+              <Crown className="w-3.5 h-3.5" />
+            </div>
+            <span className="text-[9px] text-zinc-200">Title</span>
+          </button>
 
-          {canManageGuests && (
-            <button
-              type="button"
-              onClick={() => setActiveSheet('guests')}
-              className="flex flex-col items-center gap-0.5"
-            >
-              <div className="w-8 h-8 rounded-full bg-[#1a050b] border border-[#ff3a4a]/45 flex items-center justify-center text-white">
-                <UserPlus className="w-3.5 h-3.5" />
-              </div>
-              <span className="text-[9px] text-zinc-200">Guests</span>
-            </button>
-          )}
-
-          {canModerateViewers && (
-            <button
-              type="button"
-              onClick={() => setActiveSheet('viewers')}
-              className="flex flex-col items-center gap-0.5"
-            >
-              <div className="w-8 h-8 rounded-full bg-[#1a050b] border border-[#ff3a4a]/45 flex items-center justify-center text-white">
-                <Users className="w-3.5 h-3.5" />
-              </div>
-              <span className="text-[9px] text-zinc-200">Viewers</span>
-            </button>
-          )}
-
-          {canControlMic && (
-            <button
-              type="button"
-              onClick={async () => {
-                const ok = await runServerLiveAction('toggle_mic');
-                if (ok) setMicOn(!micOn);
-              }}
-              className="flex flex-col items-center gap-0.5"
-            >
-              <div
-                className={`w-8 h-8 rounded-full border flex items-center justify-center ${
-                  micOn
-                    ? 'bg-[#1a050b] border-[#ff3a4a]/45 text-white'
-                    : 'vm-gloss-red border-[#FFE07D] text-white'
-                }`}
-              >
-                {micOn ? <Mic className="w-3.5 h-3.5" /> : <MicOff className="w-3.5 h-3.5" />}
-              </div>
-              <span className="text-[9px] text-zinc-200">Mic</span>
-            </button>
-          )}
-
-          {canControlCamera && (
-            <button
-              type="button"
-              onClick={async () => {
-                const ok = await runServerLiveAction('toggle_camera');
-                if (ok) setCameraOn(!cameraOn);
-              }}
-              className="flex flex-col items-center gap-0.5"
-            >
-              <div
-                className={`w-8 h-8 rounded-full border flex items-center justify-center ${
-                  cameraOn
-                    ? 'bg-[#1a050b] border-[#ff3a4a]/45 text-white'
-                    : 'vm-gloss-red border-[#FFE07D] text-white'
-                }`}
-              >
-                {cameraOn ? (
-                  <VideoIcon className="w-3.5 h-3.5" />
-                ) : (
-                  <VideoOff className="w-3.5 h-3.5" />
-                )}
-              </div>
-              <span className="text-[9px] text-zinc-200">Camera</span>
-            </button>
-          )}
-
-          {canUseBeautyAndEffects && (
-            <button
-              type="button"
-              onClick={() => setActiveSheet('beauty')}
-              className="flex flex-col items-center gap-0.5"
-            >
-              <div className="w-8 h-8 rounded-full bg-[#1a050b] border border-[#ff3a4a]/45 flex items-center justify-center text-white">
-                <Sparkles className="w-3.5 h-3.5" />
-              </div>
-              <span className="text-[9px] text-zinc-200">Beauty</span>
-            </button>
-          )}
-
-          {canUseVoiceChanger && (
-            <button
-              type="button"
-              onClick={() => setActiveSheet('voice')}
-              className="flex flex-col items-center gap-0.5"
-            >
-              <div className="w-8 h-8 rounded-full bg-[#1a050b] border border-[#ff3a4a]/45 flex items-center justify-center text-white">
-                <AudioWaveform className="w-3.5 h-3.5" />
-              </div>
-              <span className="text-[9px] text-zinc-200">Voice</span>
-            </button>
-          )}
-
-          {canEndOrStartLive && (
-            <button
-              type="button"
-              onClick={async () => {
-                const ok = await runServerLiveAction(liveActive ? 'end_live' : 'start_own_live');
-                if (ok) {
-                  setLiveActive(!liveActive);
-                  notify(liveActive ? 'Broadcast Ended' : 'Broadcast Started');
-                }
-              }}
-              className="flex flex-col items-center gap-0.5"
-            >
-              <div className="w-8 h-8 rounded-full vm-gloss-red border border-[#FFE07D]/60 flex items-center justify-center text-white">
-                <Radio className="w-3.5 h-3.5" />
-              </div>
-              <span className="text-[9px] text-[#FFE07D] font-bold">
-                {liveActive ? 'End' : 'Start'}
+          <button
+            type="button"
+            onClick={() => setActiveSheet('guests')}
+            className="flex flex-col items-center gap-0.5 relative"
+          >
+            <div className="w-8 h-8 rounded-full bg-[#1a050b] border border-[#ff3a4a]/45 flex items-center justify-center text-white">
+              <UserPlus className="w-3.5 h-3.5" />
+            </div>
+            {guestRequests.length > 0 && (
+              <span className="absolute -top-0.5 right-0 px-1 rounded-full bg-[#FF2436] text-[8px] font-bold text-white">
+                {guestRequests.length}
               </span>
-            </button>
-          )}
+            )}
+            <span className="text-[9px] text-zinc-200">Guests</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={async () => {
+              const next = !micOn;
+              setMicOn(next);
+              void agoraService.setLiveMicEnabled(next);
+              await runServerLiveAction('toggle_mic', { enabled: next });
+            }}
+            className="flex flex-col items-center gap-0.5"
+          >
+            <div
+              className={`w-8 h-8 rounded-full border flex items-center justify-center ${
+                micOn
+                  ? 'bg-[#1a050b] border-[#ff3a4a]/45 text-white'
+                  : 'vm-gloss-red border-[#FFE07D] text-white'
+              }`}
+            >
+              {micOn ? <Mic className="w-3.5 h-3.5" /> : <MicOff className="w-3.5 h-3.5" />}
+            </div>
+            <span className="text-[9px] text-zinc-200">Mic</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={async () => {
+              const next = !cameraOn;
+              const res = await agoraService.setLiveCameraEnabled(next);
+              setCameraOn(res.cameraOn);
+              setLocalPreviewActive(res.previewActive);
+              setCameraPermDenied(Boolean(res.permissionDenied));
+              if (res.error && next) {
+                notify(res.error);
+              } else {
+                notify(res.cameraOn ? 'Camera On' : 'Camera Off');
+              }
+              await runServerLiveAction('toggle_camera', { enabled: res.cameraOn });
+            }}
+            className="flex flex-col items-center gap-0.5"
+          >
+            <div
+              className={`w-8 h-8 rounded-full border flex items-center justify-center ${
+                cameraOn
+                  ? 'bg-[#1a050b] border-[#ff3a4a]/45 text-white'
+                  : 'vm-gloss-red border-[#FFE07D] text-white'
+              }`}
+            >
+              {cameraOn ? (
+                <VideoIcon className="w-3.5 h-3.5" />
+              ) : (
+                <VideoOff className="w-3.5 h-3.5" />
+              )}
+            </div>
+            <span className="text-[9px] text-zinc-200">{cameraOn ? 'Cam On' : 'Cam Off'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={async () => {
+              const res = await agoraService.flipLiveCamera();
+              setCameraFront(res.facing === 'user');
+              notify(res.message);
+              await runServerLiveAction('flip_camera', { facing: res.facing });
+            }}
+            className="flex flex-col items-center gap-0.5"
+          >
+            <div className="w-8 h-8 rounded-full bg-[#1a050b] border border-[#ff3a4a]/45 flex items-center justify-center text-white">
+              <RefreshCw className="w-3.5 h-3.5" />
+            </div>
+            <span className="text-[9px] text-zinc-200">
+              {cameraFront ? 'Front' : 'Rear'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveSheet('confirmEnd')}
+            className="flex flex-col items-center gap-0.5"
+          >
+            <div className="w-8 h-8 rounded-full vm-gloss-red border border-[#FFE07D]/60 flex items-center justify-center text-white">
+              <Radio className="w-3.5 h-3.5" />
+            </div>
+            <span className="text-[9px] text-[#FFE07D] font-bold">End</span>
+          </button>
         </div>
       )}
 
@@ -1200,48 +1271,38 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
         </div>
       )}
 
-      {/* VIEWER: HOST PROFILE MODAL */}
-      {activeSheet === 'hostProfile' && (
-        <div className="absolute inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-5">
-          <div className="w-full vm-card-gold rounded-3xl p-4 space-y-3 text-center relative">
-            <button
-              type="button"
-              onClick={() => setActiveSheet(null)}
-              className="absolute right-3 top-3 w-7 h-7 rounded-full bg-white/10 flex items-center justify-center text-white"
-            >
-              <X className="w-4 h-4" />
-            </button>
-            <img
-              src={stream.avatar}
-              alt={stream.hostName}
-              referrerPolicy="no-referrer"
-              className="w-16 h-16 rounded-full object-cover mx-auto border-2 border-[#F5B82E]"
-            />
-            <div className="flex items-center justify-center gap-1">
-              <span className="text-sm font-bold text-white">{stream.hostName}</span>
-              <VerifiedBadge className="w-3.5 h-3.5" />
-            </div>
-            <div className="text-[11px] text-[#FFE07D] font-mono-num">
-              Lv.{stream.level} · VIP {stream.vipLevel} · {stream.followersDisplay} Followers
-            </div>
-            <p className="text-xs text-zinc-300">{stream.bio}</p>
-            {!isHost && (
+      {/* HOST CONFIRM END MODAL */}
+      {activeSheet === 'confirmEnd' && isHost && (
+        <div className="absolute inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-5">
+          <div className="w-full vm-card-gold rounded-3xl p-5 text-center space-y-3">
+            <Radio className="w-8 h-8 text-[#FF3847] mx-auto" />
+            <h3 className="text-sm font-display font-bold text-white">
+              End Live Broadcast for Everyone?
+            </h3>
+            <p className="text-[11px] text-zinc-300">
+              Your stream will close immediately for all viewers and be removed from the Live feed.
+            </p>
+            <div className="grid grid-cols-2 gap-2 pt-1">
               <button
                 type="button"
-                onClick={async () => {
-                  await runServerLiveAction('follow');
-                  setFollowing(!following);
-                }}
-                className="w-full h-10 rounded-full vm-gloss-red text-xs font-bold text-white"
+                onClick={() => setActiveSheet(null)}
+                className="h-10 rounded-full vm-gloss-dark-btn text-xs font-bold text-white"
               >
-                {following ? 'Following Host ✓' : '+ Follow Host'}
+                Cancel
               </button>
-            )}
+              <button
+                type="button"
+                onClick={() => void handleHostEndConfirmed()}
+                className="h-10 rounded-full vm-gloss-red text-xs font-bold text-white"
+              >
+                End Live
+              </button>
+            </div>
           </div>
         </div>
       )}
 
-      {/* VIEWER: SEND GIFTS SHEET */}
+      {/* SEND GIFTS SHEET */}
       {activeSheet === 'gifts' && (
         <div className="absolute inset-0 z-50 bg-black/75 backdrop-blur-sm flex flex-col justify-end">
           <div className="rounded-t-3xl bg-[#110409] border-t border-[#ff3a4a]/60 p-4 space-y-3">
@@ -1279,53 +1340,43 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
         </div>
       )}
 
-      {/* VIEWER: REPORT AND BLOCK SHEET */}
-      {activeSheet === 'reportBlock' && !isHost && (
-        <div className="absolute inset-0 z-50 bg-black/75 backdrop-blur-sm flex flex-col justify-end">
-          <div className="rounded-t-3xl bg-[#110409] border-t border-[#ff3a4a]/60 p-4 space-y-2.5">
-            <div className="flex items-center justify-between">
-              <span className="text-sm font-bold text-white">Safety & Options</span>
-              <button
-                type="button"
-                onClick={() => setActiveSheet(null)}
-                className="w-7 h-7 rounded-full bg-white/10 flex items-center justify-center text-white"
-              >
-                <X className="w-4 h-4" />
-              </button>
+      {/* HOST PROFILE MODAL */}
+      {activeSheet === 'hostProfile' && (
+        <div className="absolute inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-5">
+          <div className="w-full vm-card-gold rounded-3xl p-4 space-y-3 text-center relative">
+            <button
+              type="button"
+              onClick={() => setActiveSheet(null)}
+              className="absolute right-3 top-3 w-7 h-7 rounded-full bg-white/10 flex items-center justify-center text-white"
+            >
+              <X className="w-4 h-4" />
+            </button>
+            <img
+              src={stream.avatar || DEFAULT_AVATAR_SVG}
+              alt={stream.hostName}
+              referrerPolicy="no-referrer"
+              className="w-16 h-16 rounded-full object-cover mx-auto border-2 border-[#F5B82E]"
+            />
+            <div className="flex items-center justify-center gap-1">
+              <span className="text-sm font-bold text-white">{stream.hostName}</span>
+              <VerifiedBadge className="w-3.5 h-3.5" />
             </div>
-            <button
-              type="button"
-              onClick={async () => {
-                await runServerLiveAction('report');
-                setActiveSheet(null);
-                notify('Livestream report submitted');
-              }}
-              className="w-full h-10 rounded-xl vm-card text-xs font-bold text-amber-300 flex items-center justify-center gap-2"
-            >
-              <Flag className="w-4 h-4" /> Report Livestream
-            </button>
-            <button
-              type="button"
-              onClick={async () => {
-                await runServerLiveAction('block_host');
-                setActiveSheet(null);
-                setHostBlockedByViewer(true);
-              }}
-              className="w-full h-10 rounded-xl bg-red-950/70 border border-red-500/40 text-xs font-bold text-red-200 flex items-center justify-center gap-2"
-            >
-              <Ban className="w-4 h-4" /> Block Host
-            </button>
+            <div className="text-[11px] text-[#FFE07D] font-mono-num">
+              {stream.level > 0 ? `Lv.${stream.level} · ` : ''}
+              {stream.vipLevel > 0 ? `VIP ${stream.vipLevel} · ` : ''}
+              ID: {stream.hostId}
+            </div>
           </div>
         </div>
       )}
 
-      {/* HOST-ONLY: LIVE TITLE & COVER SETTINGS */}
-      {activeSheet === 'hostSettings' && canManageTitleCover && (
+      {/* HOST-ONLY: TITLE SETTINGS */}
+      {activeSheet === 'hostTitle' && isHost && (
         <div className="absolute inset-0 z-50 bg-black/75 backdrop-blur-sm flex flex-col justify-end">
           <div className="rounded-t-3xl bg-[#110409] border-t border-[#ff3a4a]/60 p-4 space-y-3">
             <div className="flex items-center justify-between">
               <span className="text-sm font-bold text-[#FFE07D]">
-                Live Title & Cover Settings
+                Update Broadcast Title
               </span>
               <button
                 type="button"
@@ -1342,165 +1393,29 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
               placeholder="Live Broadcast Title..."
               className="w-full h-9 rounded-xl vm-input px-3 text-xs text-white"
             />
-            <div className="grid grid-cols-3 gap-1.5">
-              {COVER_THEMES.map((t) => (
-                <button
-                  key={t}
-                  type="button"
-                  onClick={() => setCoverTheme(t)}
-                  className={`py-1.5 rounded-xl text-[10px] font-bold ${
-                    coverTheme === t ? 'vm-gloss-gold' : 'vm-gloss-dark-btn text-zinc-300'
-                  }`}
-                >
-                  {t}
-                </button>
-              ))}
-            </div>
             <button
               type="button"
               onClick={async () => {
                 const ok = await runServerLiveAction('update_title', { title: liveTitle });
                 if (ok) {
                   setActiveSheet(null);
-                  notify('Live title & cover updated');
+                  notify('Broadcast title updated');
                 }
               }}
-              className="w-full h-10 rounded-full vm-gloss-red text-xs font-bold text-white"
+              className="w-full h-10 rounded-full vm-gloss-red text-xs font-bold text-white inline-flex items-center justify-center gap-1"
             >
-              Save Broadcast Settings
+              <Check className="w-3.5 h-3.5" /> Save Title
             </button>
           </div>
         </div>
       )}
 
-      {/* HOST-ONLY: BEAUTY FILTERS & VIDEO EFFECTS */}
-      {activeSheet === 'beauty' && canUseBeautyAndEffects && (
-        <div className="absolute inset-0 z-50 bg-black/70 flex flex-col justify-end">
-          <div className="rounded-t-3xl bg-[#110409] border-t border-[#ff3a4a]/60 p-4 space-y-3">
-            <div className="flex items-center justify-between">
-              <span className="text-sm font-bold text-white inline-flex items-center gap-1.5">
-                <Wand2 className="w-4 h-4 text-[#FFE07D]" /> Beauty Filters & Video Effects
-              </span>
-              <button
-                type="button"
-                onClick={() => setActiveSheet(null)}
-                className="w-7 h-7 rounded-full bg-white/10 flex items-center justify-center text-white"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
-              {BEAUTY_FILTERS.map((f) => (
-                <button
-                  key={f.id}
-                  type="button"
-                  onClick={() => setBeautyFilter(f.id)}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap ${
-                    beautyFilter === f.id ? 'vm-gloss-red text-white' : 'vm-gloss-dark-btn text-zinc-300'
-                  }`}
-                >
-                  {f.label}
-                </button>
-              ))}
-            </div>
-            <div className="flex items-center gap-2">
-              <span className="text-[11px] text-zinc-400">Smooth</span>
-              <input
-                type="range"
-                min={0}
-                max={100}
-                value={beautyLevel}
-                onChange={(e) => setBeautyLevel(Number(e.target.value))}
-                className="flex-1 accent-[#E50914]"
-              />
-              <span className="text-xs font-mono-num text-white">{beautyLevel}%</span>
-            </div>
-            <div className="text-[11px] font-bold text-zinc-300">Video Effects</div>
-            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-              {VIDEO_EFFECTS.map((ef) => (
-                <button
-                  key={ef}
-                  type="button"
-                  onClick={() => setVideoEffect(ef)}
-                  className={`px-3 py-1.5 rounded-xl text-[10px] font-bold whitespace-nowrap ${
-                    videoEffect === ef ? 'vm-gloss-gold' : 'vm-gloss-dark-btn text-zinc-300'
-                  }`}
-                >
-                  {ef}
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* HOST-ONLY: VOICE CHANGER */}
-      {activeSheet === 'voice' && canUseVoiceChanger && (
-        <div className="absolute inset-0 z-50 bg-black/70 flex flex-col justify-end">
-          <div className="rounded-t-3xl bg-[#110409] border-t border-[#ff3a4a]/60 p-4 space-y-3">
-            <div className="flex items-center justify-between">
-              <span className="text-sm font-bold text-white">Voice Changer</span>
-              <button
-                type="button"
-                onClick={() => setActiveSheet(null)}
-                className="w-7 h-7 rounded-full bg-white/10 flex items-center justify-center text-white"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="grid grid-cols-3 gap-2">
-              {VOICE_CHANGER_PRESETS.map((v) => (
-                <button
-                  key={v}
-                  type="button"
-                  onClick={() => {
-                    setVoicePreset(v);
-                    notify(`Voice: ${v}`);
-                  }}
-                  className={`py-2 rounded-xl text-[11px] font-bold ${
-                    voicePreset === v ? 'vm-gloss-gold' : 'vm-gloss-dark-btn text-zinc-200'
-                  }`}
-                >
-                  {v}
-                </button>
-              ))}
-            </div>
-            <div className="space-y-2">
-              <div className="flex items-center gap-2">
-                <span className="text-[11px] text-zinc-400 w-14">Pitch</span>
-                <input
-                  type="range"
-                  min={0}
-                  max={100}
-                  value={voicePitch}
-                  onChange={(e) => setVoicePitch(Number(e.target.value))}
-                  className="flex-1 accent-[#F5B82E]"
-                />
-                <span className="text-xs font-mono-num text-white w-8">{voicePitch}</span>
-              </div>
-              <div className="flex items-center gap-2">
-                <span className="text-[11px] text-zinc-400 w-14">Effect</span>
-                <input
-                  type="range"
-                  min={0}
-                  max={100}
-                  value={voiceEffectLevel}
-                  onChange={(e) => setVoiceEffectLevel(Number(e.target.value))}
-                  className="flex-1 accent-[#E50914]"
-                />
-                <span className="text-xs font-mono-num text-white w-8">{voiceEffectLevel}%</span>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* HOST / GRANTED CO-HOST: INVITE & ACCEPT/REJECT GUEST REQUESTS */}
+      {/* HOST-ONLY: REAL GUEST REQUESTS & USER INVITE */}
       {activeSheet === 'guests' && canManageGuests && (
         <div className="absolute inset-0 z-50 bg-black/75 backdrop-blur-sm flex flex-col justify-end">
-          <div className="rounded-t-3xl bg-[#110409] border-t border-[#ff3a4a]/60 p-4 space-y-3">
+          <div className="max-h-[75%] overflow-y-auto rounded-t-3xl bg-[#110409] border-t border-[#ff3a4a]/60 p-4 space-y-3 no-scrollbar">
             <div className="flex items-center justify-between">
-              <span className="text-sm font-bold text-white">Invite & Guest Requests</span>
+              <span className="text-sm font-bold text-white">Guest Requests & Invites</span>
               <button
                 type="button"
                 onClick={() => setActiveSheet(null)}
@@ -1509,280 +1424,109 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
                 <X className="w-4 h-4" />
               </button>
             </div>
-
-            <button
-              type="button"
-              onClick={async () => {
-                const ok = await runServerLiveAction('accept_guest', {
-                  targetUserId: 'inv-mehak',
-                  targetUsername: 'Mehak 💕',
-                });
-                if (ok) {
-                  setActiveGuests((prev) => [
-                    ...prev,
-                    { id: 'inv-mehak', name: 'Mehak 💕', avatar: PORTRAITS.mehak, muted: false },
-                  ]);
-                  notify('Invited Mehak 💕 onto live stream');
-                }
-              }}
-              className="w-full h-9 rounded-full vm-gloss-red text-xs font-bold text-white inline-flex items-center justify-center gap-1.5"
-            >
-              <UserPlus className="w-3.5 h-3.5" /> Invite Guest to Broadcast
-            </button>
 
             <div className="space-y-1.5">
               <div className="text-[11px] font-bold text-[#FFE07D]">
-                Guest Requests ({guestRequests.length})
+                Pending Requests ({guestRequests.length})
               </div>
-              {guestRequests.map((gr) => (
-                <div key={gr.id} className="vm-card rounded-xl p-2 flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <img
-                      src={gr.avatar}
-                      alt={gr.name}
-                      referrerPolicy="no-referrer"
-                      className="w-7 h-7 rounded-full object-cover"
-                    />
-                    <span className="text-xs font-bold text-white">{gr.name}</span>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const ok = await runServerLiveAction('accept_guest', {
-                          targetUserId: gr.id,
-                          targetUsername: gr.name,
-                        });
-                        if (ok) {
-                          setActiveGuests((prev) => [
-                            ...prev,
-                            { id: gr.id, name: gr.name, avatar: gr.avatar, muted: false },
-                          ]);
-                          setGuestRequests((prev) => prev.filter((x) => x.id !== gr.id));
-                        }
-                      }}
-                      className="px-2.5 py-1 rounded-full bg-emerald-600 text-[10px] font-bold text-white"
-                    >
-                      Accept
-                    </button>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const ok = await runServerLiveAction('reject_guest', {
-                          targetUserId: gr.id,
-                        });
-                        if (ok) {
-                          setGuestRequests((prev) => prev.filter((x) => x.id !== gr.id));
-                        }
-                      }}
-                      className="px-2.5 py-1 rounded-full bg-zinc-700 text-[10px] font-bold text-white"
-                    >
-                      Reject
-                    </button>
-                  </div>
+              {guestRequests.length === 0 ? (
+                <div className="text-[11px] text-zinc-400 py-2">
+                  No pending guest requests right now.
                 </div>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* HOST / MODERATOR: VIEWER MANAGEMENT (MUTE / BLOCK / REMOVE VIEWER) */}
-      {activeSheet === 'viewers' && canModerateViewers && (
-        <div className="absolute inset-0 z-50 bg-black/75 backdrop-blur-sm flex flex-col justify-end">
-          <div className="rounded-t-3xl bg-[#110409] border-t border-[#ff3a4a]/60 p-4 space-y-3">
-            <div className="flex items-center justify-between">
-              <span className="text-sm font-bold text-white">
-                Viewer Management ({viewerRoster.length})
-              </span>
-              <button
-                type="button"
-                onClick={() => setActiveSheet(null)}
-                className="w-7 h-7 rounded-full bg-white/10 flex items-center justify-center text-white"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="space-y-2">
-              {viewerRoster.map((v) => (
-                <div key={v.id} className="vm-card rounded-xl p-2 flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <img
-                      src={v.avatar}
-                      alt={v.name}
-                      referrerPolicy="no-referrer"
-                      className="w-8 h-8 rounded-full object-cover"
-                    />
-                    <span className="text-xs font-bold text-white truncate">{v.name}</span>
+              ) : (
+                guestRequests.map((gr) => (
+                  <div key={gr.userId} className="vm-card rounded-xl p-2 flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <img
+                        src={gr.avatar || DEFAULT_AVATAR_SVG}
+                        alt={gr.username}
+                        referrerPolicy="no-referrer"
+                        className="w-7 h-7 rounded-full object-cover"
+                      />
+                      <span className="text-xs font-bold text-white">{gr.username}</span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await runServerLiveAction('accept_guest', {
+                            targetUserId: gr.userId,
+                            targetUsername: gr.username,
+                          });
+                        }}
+                        className="px-2.5 py-1 rounded-full bg-emerald-600 text-[10px] font-bold text-white"
+                      >
+                        Accept
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await runServerLiveAction('reject_guest', { targetUserId: gr.userId });
+                        }}
+                        className="px-2.5 py-1 rounded-full bg-zinc-700 text-[10px] font-bold text-white"
+                      >
+                        Reject
+                      </button>
+                    </div>
                   </div>
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const ok = await runServerLiveAction('mute_viewer', { targetUserId: v.id });
-                        if (ok) {
-                          setViewerRoster((prev) =>
-                            prev.map((x) => (x.id === v.id ? { ...x, muted: !x.muted } : x))
-                          );
-                          notify(`Muted ${v.name}`);
-                        }
-                      }}
-                      className="px-2 py-1 rounded-lg bg-zinc-800 text-[10px] font-bold text-white inline-flex items-center gap-1"
-                    >
-                      <VolumeX className="w-3 h-3" /> {v.muted ? 'Muted' : 'Mute'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const ok = await runServerLiveAction('block_viewer', { targetUserId: v.id });
-                        if (ok) {
-                          setViewerRoster((prev) => prev.filter((x) => x.id !== v.id));
-                          notify(`Blocked ${v.name}`);
-                        }
-                      }}
-                      className="px-2 py-1 rounded-lg bg-red-900/75 text-[10px] font-bold text-red-200 inline-flex items-center gap-1"
-                    >
-                      <Ban className="w-3 h-3" /> Block
-                    </button>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const ok = await runServerLiveAction('remove_viewer', { targetUserId: v.id });
-                        if (ok) {
-                          setViewerRoster((prev) => prev.filter((x) => x.id !== v.id));
-                          setViewerCount((c) => Math.max(0, c - 1));
-                          notify(`Removed ${v.name}`);
-                        }
-                      }}
-                      className="px-2 py-1 rounded-lg bg-amber-900/75 text-[10px] font-bold text-amber-200 inline-flex items-center gap-1"
-                    >
-                      <UserMinus className="w-3 h-3" /> Remove
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* HOST-ONLY: LIVE STATISTICS */}
-      {activeSheet === 'stats' && canViewLiveStats && (
-        <div className="absolute inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-5">
-          <div className="w-full vm-card-gold rounded-3xl p-4 space-y-3">
-            <div className="flex items-center justify-between">
-              <span className="text-sm font-bold text-[#FFE07D] inline-flex items-center gap-1.5">
-                <BarChart3 className="w-4 h-4" /> Live Statistics
-              </span>
-              <button
-                type="button"
-                onClick={() => setActiveSheet(null)}
-                className="w-7 h-7 rounded-full bg-white/10 flex items-center justify-center text-white"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              {[
-                { label: 'Duration', val: durationFormatted },
-                { label: 'Peak Viewers', val: formatCompact(viewerCount) },
-                { label: 'Total Likes', val: formatCompact(likesCount) },
-                { label: 'Gifts Earned', val: `${giftsEarnedCoins.toLocaleString()} Coins` },
-              ].map((st) => (
-                <div key={st.label} className="vm-card rounded-2xl p-3 text-center">
-                  <div className="text-[10px] text-zinc-400">{st.label}</div>
-                  <div className="text-sm font-black text-white font-mono-num mt-0.5">
-                    {st.val}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ROLE SWITCHER & GRANULAR PERMISSION VERIFICATION MODAL */}
-      {activeSheet === 'roleSwitcher' && (
-        <div className="absolute inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full vm-card rounded-3xl p-4 space-y-3">
-            <div className="flex items-center justify-between">
-              <span className="text-sm font-bold text-white flex items-center gap-1.5">
-                <Sliders className="w-4 h-4 text-[#F5B82E]" /> Active Role & Permissions
-              </span>
-              <button
-                type="button"
-                onClick={() => setActiveSheet(null)}
-                className="w-7 h-7 rounded-full bg-white/10 flex items-center justify-center text-white"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="flex flex-wrap gap-1.5">
-              {(['VIEWER', 'HOST', 'CO_HOST', 'MODERATOR', 'GUEST'] as SystemRole[]).map((r) => (
-                <button
-                  key={r}
-                  type="button"
-                  onClick={() => void onRoleChange(r)}
-                  className={`px-2.5 py-1 rounded-full text-[10px] font-bold ${
-                    sessionRole === r ? 'vm-gloss-red text-white' : 'vm-gloss-dark-btn text-zinc-300'
-                  }`}
-                >
-                  {r}
-                </button>
-              ))}
+                ))
+              )}
             </div>
 
-            {sessionRole === 'CO_HOST' && (
-              <div className="space-y-1.5 pt-1 border-t border-white/10">
-                <div className="text-[10px] font-bold text-[#FFE07D]">
-                  Host Grants for Co-Host:
+            {activeGuests.length > 0 && (
+              <div className="space-y-1.5">
+                <div className="text-[11px] font-bold text-emerald-300">
+                  Active Guests ({activeGuests.length})
                 </div>
-                {(
-                  [
-                    { key: 'canManageMics', label: 'Manage Mics' },
-                    { key: 'canManageGuests', label: 'Accept/Reject Guests' },
-                    { key: 'canModerateChat', label: 'Mute/Remove Viewers' },
-                    { key: 'canEditTitle', label: 'Edit Live Title' },
-                  ] as { key: keyof CoHostGrants; label: string }[]
-                ).map((g) => (
-                  <button
-                    key={g.key}
-                    type="button"
-                    onClick={() => {
-                      const next = { ...coHostGrants, [g.key]: !coHostGrants[g.key] };
-                      void onRoleChange('CO_HOST', next);
-                    }}
-                    className="w-full flex items-center justify-between px-3 py-1.5 rounded-xl bg-black/50 text-xs text-white"
-                  >
-                    <span>{g.label}</span>
-                    {coHostGrants[g.key] ? (
-                      <Check className="w-3.5 h-3.5 text-emerald-400" />
-                    ) : (
-                      <X className="w-3.5 h-3.5 text-zinc-500" />
-                    )}
-                  </button>
+                {activeGuests.map((ag) => (
+                  <div key={ag.userId} className="vm-card rounded-xl p-2 flex items-center justify-between">
+                    <span className="text-xs font-bold text-white">{ag.username}</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void runServerLiveAction('remove_guest', { targetUserId: ag.userId })
+                      }
+                      className="px-2.5 py-1 rounded-full bg-red-900/80 text-[10px] font-bold text-red-100"
+                    >
+                      Remove
+                    </button>
+                  </div>
                 ))}
               </div>
             )}
 
-            {sessionRole === 'GUEST' && (
-              <div className="pt-1 border-t border-white/10 flex items-center justify-between">
-                <span className="text-xs text-zinc-200">Host Approved Guest:</span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const next = !guestApproved;
-                    onGuestApprovedChange(next);
-                    void onRoleChange('GUEST', undefined, next);
-                  }}
-                  className={`px-3 py-1 rounded-full text-[10px] font-bold ${
-                    guestApproved ? 'bg-emerald-600 text-white' : 'bg-zinc-700 text-zinc-200'
-                  }`}
-                >
-                  {guestApproved ? 'Approved (Cam/Mic ON)' : 'Pending Approval'}
-                </button>
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-bold text-zinc-300">
+                Invite Registered Users
               </div>
-            )}
+              {registeredUsers.filter((u) => u.id !== user.id).length === 0 ? (
+                <div className="text-[11px] text-zinc-500">
+                  No other registered users online right now.
+                </div>
+              ) : (
+                registeredUsers
+                  .filter((u) => u.id !== user.id)
+                  .slice(0, 6)
+                  .map((u) => (
+                    <div key={u.id} className="vm-card rounded-xl p-2 flex items-center justify-between">
+                      <span className="text-xs font-bold text-white">{u.name}</span>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const ok = await runServerLiveAction('accept_guest', {
+                            targetUserId: u.id,
+                            targetUsername: u.name,
+                          });
+                          if (ok) notify(`Invited ${u.name} to stage`);
+                        }}
+                        className="px-2.5 py-1 rounded-full vm-gloss-red text-[10px] font-bold text-white"
+                      >
+                        Invite
+                      </button>
+                    </div>
+                  ))
+              )}
+            </div>
           </div>
         </div>
       )}

@@ -1,0 +1,353 @@
+{
+  "entities": {
+    "UserPublic": {
+      "title": "UserPublic",
+      "description": "Public social profile for VidMate LIVE creators and viewers",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 50 },
+        "handle": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "uniqueUserId": { "type": "string", "minLength": 4, "maxLength": 20 },
+        "bio": { "type": "string", "maxLength": 240 },
+        "avatarUrl": { "type": "string", "maxLength": 500 },
+        "coverId": { "type": "string", "maxLength": 40 },
+        "coverImageUrl": { "type": "string", "maxLength": 500 },
+        "countryCode": { "type": "string", "maxLength": 8 },
+        "vipLevel": { "type": "number" },
+        "vipFrame": { "type": "string", "maxLength": 40 },
+        "level": { "type": "number" },
+        "followersCount": { "type": "number" },
+        "followingCount": { "type": "number" },
+        "likesCount": { "type": "number" },
+        "verified": { "type": "boolean" },
+        "nameUpdatedAt": { "type": "string", "format": "date-time" },
+        "handleUpdatedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "uniqueUserId", "updatedAt"]
+    },
+    "UsernameReservation": {
+      "title": "UsernameReservation",
+      "description": "Unique lowercase username/handle reservation mapping to owner UID",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "handle": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "handle", "updatedAt"]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Isolated PII, FCM tokens, and privacy settings owned by user",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "gender": { "type": "string", "maxLength": 20 },
+        "birthday": { "type": "string", "maxLength": 30 },
+        "city": { "type": "string", "maxLength": 60 },
+        "fcmToken": { "type": "string", "maxLength": 512 },
+        "privacyAllowMessages": { "type": "boolean" },
+        "privacyShowOnline": { "type": "boolean" },
+        "privacyPrivateAccount": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "updatedAt"]
+    },
+    "FollowEdge": {
+      "title": "FollowEdge",
+      "description": "Follower or following relationship document (self-follow blocked)",
+      "type": "object",
+      "properties": {
+        "actorUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "maxLength": 50 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorUid", "targetUid", "createdAt"]
+    },
+    "VideoPost": {
+      "title": "VideoPost",
+      "description": "Short video metadata and playback reference",
+      "type": "object",
+      "properties": {
+        "authorUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "maxLength": 50 },
+        "caption": { "type": "string", "maxLength": 300 },
+        "hashtags": { "type": "string", "maxLength": 140 },
+        "thumbnailUrl": { "type": "string", "maxLength": 500 },
+        "videoUrl": { "type": "string", "maxLength": 500 },
+        "category": { "type": "string", "enum": ["Following", "For You", "Trending"] },
+        "likesCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["authorUid", "displayName", "caption", "category", "createdAt"]
+    },
+    "LiveSession": {
+      "title": "LiveSession",
+      "description": "Video Live stream session (strictly separated from Audio/Party rooms)",
+      "type": "object",
+      "properties": {
+        "hostUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "hostName": { "type": "string", "maxLength": 50 },
+        "channelName": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "coverUrl": { "type": "string", "maxLength": 500 },
+        "category": { "type": "string", "enum": ["Following", "Popular"] },
+        "status": { "type": "string", "enum": ["live", "ended"] },
+        "viewersCount": { "type": "number" },
+        "likesCount": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["hostUid", "hostName", "channelName", "title", "status", "updatedAt"]
+    },
+    "LiveViewer": {
+      "title": "LiveViewer",
+      "description": "Viewer / Approved Guest state inside a Video Live session",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "maxLength": 50 },
+        "role": { "type": "string", "enum": ["HOST", "CO_HOST", "MODERATOR", "GUEST", "VIEWER"] },
+        "guestStatus": { "type": "string", "enum": ["none", "requested", "approved", "rejected"] },
+        "muted": { "type": "boolean" },
+        "blocked": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "username", "role", "updatedAt"]
+    },
+    "Room": {
+      "title": "Room",
+      "description": "Audio/Party Room metadata (zero PK battle, separate from Video Live)",
+      "type": "object",
+      "properties": {
+        "roomCode": { "type": "string", "minLength": 4, "maxLength": 16 },
+        "hostUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "hostName": { "type": "string", "maxLength": 50 },
+        "channelName": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "category": { "type": "string", "enum": ["Audio", "Party", "Music", "Chat", "Gaming", "Public", "Private", "Friends"] },
+        "privacy": { "type": "string", "enum": ["Public", "Private", "Friends Only"] },
+        "coverUrl": { "type": "string", "maxLength": 500 },
+        "backgroundTheme": { "type": "string", "enum": ["Royal", "Luxury", "Neon", "Nature", "Galaxy"] },
+        "backgroundUrl": { "type": "string", "maxLength": 500 },
+        "ludoEnabled": { "type": "boolean" },
+        "announcement": { "type": "string", "maxLength": 240 },
+        "chatEnabled": { "type": "boolean" },
+        "giftsEnabled": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["active", "closed"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["roomCode", "hostUid", "channelName", "title", "category", "privacy", "status", "updatedAt"]
+    },
+    "RoomRoleRecord": {
+      "title": "RoomRoleRecord",
+      "description": "Explicit per-room role and granular permissions assigned by Room Owner",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "role": { "type": "string", "enum": ["HOST", "CO_HOST", "MODERATOR", "PARTICIPANT", "VIEWER"] },
+        "seatNumber": { "type": "number" },
+        "canManageMics": { "type": "boolean" },
+        "canManageSeats": { "type": "boolean" },
+        "canModerateChat": { "type": "boolean" },
+        "muted": { "type": "boolean" },
+        "banned": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "role", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Room or Live chat message",
+      "type": "object",
+      "properties": {
+        "senderUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderName": { "type": "string", "maxLength": 50 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "type": { "type": "string", "enum": ["chat", "gift", "system"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["senderUid", "senderName", "text", "type", "createdAt"]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "Direct messaging conversation between two verified users",
+      "type": "object",
+      "properties": {
+        "participantUids": { "type": "array" },
+        "lastMessage": { "type": "string", "maxLength": 400 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["participantUids", "updatedAt"]
+    },
+    "DirectChatMessage": {
+      "title": "DirectChatMessage",
+      "description": "Direct message supporting text, voice audio, reply metadata, and sender-owned edit/delete",
+      "type": "object",
+      "properties": {
+        "senderUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "participantUids": { "type": "array" },
+        "kind": { "type": "string", "enum": ["text", "image", "video", "voice", "gift"] },
+        "text": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "mediaUrl": { "type": "string", "maxLength": 500 },
+        "durationSec": { "type": "number" },
+        "replyToId": { "type": "string", "maxLength": 128 },
+        "replyToText": { "type": "string", "maxLength": 200 },
+        "replyToSender": { "type": "string", "maxLength": 50 },
+        "edited": { "type": "boolean" },
+        "deleted": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["senderUid", "participantUids", "kind", "text", "createdAt"]
+    },
+    "Wallet": {
+      "title": "Wallet",
+      "description": "User coin balance, profile points, and VIP status",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "coins": { "type": "number" },
+        "profilePoints": { "type": "number" },
+        "vipLevel": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "coins", "updatedAt"]
+    },
+    "CoinTransaction": {
+      "title": "CoinTransaction",
+      "description": "Ledger entry for top-ups, gifts, and call deductions",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 100 },
+        "amount": { "type": "number" },
+        "type": { "type": "string", "enum": ["topup", "gift", "earn", "withdraw", "call"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "title", "amount", "type", "createdAt"]
+    },
+    "GiftCatalogItem": {
+      "title": "GiftCatalogItem",
+      "description": "Catalog entry for gifts, frames, and VIP perks",
+      "type": "object",
+      "properties": {
+        "giftId": { "type": "string", "maxLength": 40 },
+        "name": { "type": "string", "maxLength": 60 },
+        "price": { "type": "number" },
+        "category": { "type": "string", "enum": ["Gifts", "Frames", "Entry", "VIP"] }
+      },
+      "required": ["giftId", "name", "price", "category"]
+    },
+    "NotificationRecord": {
+      "title": "NotificationRecord",
+      "description": "User inbox/system/gift/live/room notification",
+      "type": "object",
+      "properties": {
+        "recipientUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": { "type": "string", "enum": ["message", "follower", "live", "room", "gift", "system"] },
+        "actorName": { "type": "string", "maxLength": 50 },
+        "text": { "type": "string", "maxLength": 240 },
+        "unread": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["recipientUid", "type", "actorName", "text", "unread", "createdAt"]
+    },
+    "ReportRecord": {
+      "title": "ReportRecord",
+      "description": "Safety report submitted by authenticated user",
+      "type": "object",
+      "properties": {
+        "reporterUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetType": { "type": "string", "enum": ["room", "live", "user", "video"] },
+        "targetId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reason": { "type": "string", "minLength": 3, "maxLength": 300 },
+        "status": { "type": "string", "enum": ["open", "reviewed"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["reporterUid", "targetType", "targetId", "reason", "status", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": "UserPublic",
+      "description": "Public user profiles, badges, VIP level, cooldown timestamps, and counters"
+    },
+    "/usernames/{handleKey}": {
+      "schema": "UsernameReservation",
+      "description": "Unique lowercase username reservation lookup"
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": "UserPrivateInfo",
+      "description": "Owner-only PII, privacy settings, and FCM device tokens"
+    },
+    "/users/{userId}/followers/{followerId}": {
+      "schema": "FollowEdge",
+      "description": "Followers edge documents"
+    },
+    "/users/{userId}/following/{followingId}": {
+      "schema": "FollowEdge",
+      "description": "Following edge documents"
+    },
+    "/videos/{videoId}": {
+      "schema": "VideoPost",
+      "description": "Short videos metadata"
+    },
+    "/liveSessions/{sessionId}": {
+      "schema": "LiveSession",
+      "description": "Active and ended Video Live streams"
+    },
+    "/liveSessions/{sessionId}/viewers/{viewerId}": {
+      "schema": "LiveViewer",
+      "description": "Per-stream viewers, guests, and moderation state"
+    },
+    "/liveSessions/{sessionId}/comments/{commentId}": {
+      "schema": "ChatMessage",
+      "description": "Live stream comments"
+    },
+    "/rooms/{roomId}": {
+      "schema": "Room",
+      "description": "Audio and Party rooms (separate from Video Live, with customizable background & Ludo)"
+    },
+    "/rooms/{roomId}/roles/{memberId}": {
+      "schema": "RoomRoleRecord",
+      "description": "Explicit per-room participant roles and permissions"
+    },
+    "/rooms/{roomId}/messages/{messageId}": {
+      "schema": "ChatMessage",
+      "description": "Party room chat and gift log messages"
+    },
+    "/conversations/{threadId}": {
+      "schema": "Conversation",
+      "description": "Direct message thread metadata scoped to two participants"
+    },
+    "/conversations/{threadId}/messages/{messageId}": {
+      "schema": "DirectChatMessage",
+      "description": "Direct messages with sender-owned edit/delete, reply context, and voice notes"
+    },
+    "/wallets/{userId}": {
+      "schema": "Wallet",
+      "description": "User coin wallet and VIP membership status"
+    },
+    "/coinTransactions/{txId}": {
+      "schema": "CoinTransaction",
+      "description": "User coin transaction history"
+    },
+    "/gifts/{giftId}": {
+      "schema": "GiftCatalogItem",
+      "description": "Catalog of luxury virtual gifts"
+    },
+    "/notifications/{notifId}": {
+      "schema": "NotificationRecord",
+      "description": "In-app notifications for messages, gifts, live, and rooms"
+    },
+    "/reports/{reportId}": {
+      "schema": "ReportRecord",
+      "description": "User safety reports"
+    }
+  }
+}

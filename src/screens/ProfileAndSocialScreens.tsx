@@ -35,17 +35,20 @@ import {
   Smile,
   Trash2,
   Ban,
-  Flag,
-  Award,
-  Trophy,
-  Building2,
   Upload,
   Palette,
   MessageCircle,
   Users,
+  Shield,
+  UserCheck,
+  Reply,
+  Pencil,
+  Square,
+  Clock,
 } from 'lucide-react';
 import {
   CallRecord,
+  DirectMessage,
   GiftItem,
   InboxThread,
   NotificationItem,
@@ -55,7 +58,7 @@ import {
   VideoPost,
 } from '../types';
 import {
-  PORTRAITS,
+  DEFAULT_AVATAR_SVG,
   PROFILE_COVERS,
   STORE_GIFTS,
 } from '../data/mockData';
@@ -65,30 +68,69 @@ import {
   PhoenixWingsCover,
   VerifiedBadge,
 } from '../components/VidMateBrand';
+import { auth } from '../services/firebaseClient';
+import {
+  toggleFollowInFirestore,
+  updatePrivacySettingsInFirestore,
+  uploadProfileAsset,
+  uploadVoiceAsset,
+} from '../services/firebaseDataService';
+import {
+  deleteInboxMessageApi,
+  editInboxMessageApi,
+  fetchUserProfileApi,
+  searchRegisteredUsersApi,
+  sendInboxMessageApi,
+  ServerUserProfile,
+  startDmThreadApi,
+  toggleFollowApi,
+  updateProfileApi,
+  uploadProfileMediaApi,
+  uploadVoiceRecordingApi,
+} from '../services/permissionsApi';
+
+const FOURTEEN_DAYS_MS = 14 * 24 * 60 * 60 * 1000;
+const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
 
 interface ProfileProps {
   user: UserProfile;
+  viewingUserId?: string | null;
   videos: VideoPost[];
   coins: number;
   onUpdateProfile: (updates: Partial<UserProfile>) => void;
+  onBackToOwnProfile?: () => void;
+  onStartDirectChat?: (target: { id: string; name: string; avatar: string }) => void;
   onNavigate: (screen: ScreenId) => void;
 }
 
 const COUNTRY_OPTIONS = [
+  { code: 'US', name: 'Global / US', flag: '🌐' },
   { code: 'PK', name: 'Pakistan', flag: '🇵🇰' },
   { code: 'AE', name: 'UAE', flag: '🇦🇪' },
   { code: 'SA', name: 'Saudi Arabia', flag: '🇸🇦' },
   { code: 'UK', name: 'United Kingdom', flag: '🇬🇧' },
-  { code: 'US', name: 'United States', flag: '🇺🇸' },
 ];
 
 export const ProfileScreen: React.FC<ProfileProps> = ({
   user,
+  viewingUserId,
   videos,
   coins,
   onUpdateProfile,
+  onBackToOwnProfile,
+  onStartDirectChat,
   onNavigate,
 }) => {
+  const isOwnProfile =
+    !viewingUserId ||
+    viewingUserId === user.id ||
+    (Boolean(user.uid) && viewingUserId === user.uid);
+  const targetProfileId = user.uid || user.id;
+
+  const [viewedUser, setViewedUser] = useState<UserProfile | null>(null);
+  const [isFollowingViewed, setIsFollowingViewed] = useState(false);
+  const [loadingProfile, setLoadingProfile] = useState(false);
+
   const [activeTab, setActiveTab] = useState<
     'Videos' | 'Live' | 'Liked' | 'Saved' | 'Watched'
   >('Videos');
@@ -97,21 +139,26 @@ export const ProfileScreen: React.FC<ProfileProps> = ({
   const [previewCoverId, setPreviewCoverId] = useState<ProfileCoverId>(user.coverId);
   const [copiedId, setCopiedId] = useState(false);
 
-  // Sub-modals for Profile Actions
   const [activeModal, setActiveModal] = useState<
     | null
     | 'qr'
     | 'followers'
     | 'following'
-    | 'achievements'
-    | 'rankings'
-    | 'agency'
+    | 'giftCollection'
+    | 'accountInfo'
+    | 'privacy'
   >(null);
-  const [agencySubmitted, setAgencySubmitted] = useState(false);
+  const [uploadingAsset, setUploadingAsset] = useState(false);
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
-  // Edit Profile form states
+  const [privacyMessages, setPrivacyMessages] = useState(true);
+  const [privacyOnline, setPrivacyOnline] = useState(true);
+  const [privacyPrivate, setPrivacyPrivate] = useState(false);
+
   const [editName, setEditName] = useState(user.name);
+  const [editHandle, setEditHandle] = useState(user.handle);
   const [editBio, setEditBio] = useState(user.bio);
   const [editAvatar, setEditAvatar] = useState(user.avatar);
   const [editCountry, setEditCountry] = useState(user.countryCode);
@@ -119,91 +166,270 @@ export const ProfileScreen: React.FC<ProfileProps> = ({
   const [editBirthday, setEditBirthday] = useState(user.birthday);
   const [editCity, setEditCity] = useState(user.city);
 
+  useEffect(() => {
+    if (!editing && !coverStudioOpen) {
+      setEditName(user.name);
+      setEditHandle(user.handle);
+      setEditBio(user.bio);
+      setEditAvatar(user.avatar);
+      setEditCountry(user.countryCode);
+      setEditGender(user.gender);
+      setEditBirthday(user.birthday);
+      setEditCity(user.city);
+      setPreviewCoverId(user.coverId);
+    }
+  }, [user, editing, coverStudioOpen]);
+
+  useEffect(() => {
+    if (isOwnProfile) {
+      setViewedUser(null);
+      return;
+    }
+    let active = true;
+    setLoadingProfile(true);
+    void fetchUserProfileApi(viewingUserId!)
+      .then((res) => {
+        if (!active || !res) return;
+        const p = res.profile;
+        setIsFollowingViewed(res.isFollowing);
+        setViewedUser({
+          ...user,
+          id: p.id,
+          uid: p.uid,
+          name: p.name,
+          handle: p.handle,
+          bio: p.bio,
+          avatar: p.avatar || DEFAULT_AVATAR_SVG,
+          coverId: (p.coverId as ProfileCoverId) || 'royal-red-gold',
+          customCoverUrl: p.customCoverUrl,
+          countryCode: p.countryCode || 'US',
+          countryName: COUNTRY_OPTIONS.find((c) => c.code === p.countryCode)?.name || 'Global',
+          countryFlag: COUNTRY_OPTIONS.find((c) => c.code === p.countryCode)?.flag || '🌐',
+          city: p.city || '',
+          gender: p.gender || 'Not set',
+          birthday: p.birthday || 'Not set',
+          vipLevel: p.vipLevel || 0,
+          level: p.level || 0,
+          followersCount: p.followersCount || 0,
+          followersDisplay: String(p.followersCount || 0),
+          followingCount: p.followingCount || 0,
+          videosCount: p.videosCount || 0,
+          likesDisplay: String(p.likesCount || 0),
+          visitorsCount: p.visitorsCount || 0,
+          profilePoints: p.profilePoints || 0,
+          wealthLevel: 0,
+          charmLevel: 0,
+          equippedFrame: '',
+          verified: p.verified,
+          badges: [],
+          giftCollection: [],
+        });
+      })
+      .finally(() => {
+        if (active) setLoadingProfile(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [isOwnProfile, viewingUserId]);
+
+  const profile = isOwnProfile ? user : viewedUser;
+
   const notify = (msg: string) => {
     setToast(msg);
-    setTimeout(() => setToast(null), 1800);
+    setTimeout(() => setToast(null), 2200);
   };
 
+  const nameCooldownDays = profile?.nameUpdatedAt
+    ? Math.max(0, Math.ceil((FOURTEEN_DAYS_MS - (Date.now() - profile.nameUpdatedAt)) / 86400000))
+    : 0;
+  const handleCooldownDays = profile?.handleUpdatedAt
+    ? Math.max(0, Math.ceil((THIRTY_DAYS_MS - (Date.now() - profile.handleUpdatedAt)) / 86400000))
+    : 0;
+
   const activeCoverMeta =
-    PROFILE_COVERS.find((c) => c.id === (coverStudioOpen ? previewCoverId : user.coverId)) ||
-    PROFILE_COVERS[0];
+    PROFILE_COVERS.find(
+      (c) => c.id === (coverStudioOpen ? previewCoverId : profile?.coverId || user.coverId)
+    ) || PROFILE_COVERS[0];
 
   const handleCopyUserId = () => {
-    navigator.clipboard?.writeText(user.id).catch(() => {});
+    const idStr = profile?.id || '';
+    navigator.clipboard?.writeText(idStr || '0').catch(() => {});
     setCopiedId(true);
-    notify(`Copied ID: ${user.id}`);
+    notify(`Copied ID: ${idStr}`);
     setTimeout(() => setCopiedId(false), 1500);
   };
 
-  const handleAvatarUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const url = URL.createObjectURL(file);
-    setEditAvatar(url);
+  const uploadPersistentProfileImage = async (
+    kind: 'avatar' | 'cover',
+    file: File
+  ): Promise<string | null> => {
+    if (!file.type.startsWith('image/')) {
+      throw new Error('Please choose a valid JPG, PNG, or WEBP image.');
+    }
+    if (auth.currentUser) {
+      try {
+        return await uploadProfileAsset(auth.currentUser.uid, kind, file);
+      } catch {
+        // Fall through to persistent backend media upload
+      }
+    }
+    const serverUrl = await uploadProfileMediaApi(kind, file);
+    if (!serverUrl) {
+      throw new Error('Image upload failed. Please try a smaller image.');
+    }
+    return serverUrl;
   };
 
-  const handleSaveProfile = (e: React.FormEvent) => {
+  const handleAvatarUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (!isOwnProfile) return;
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setEditError(null);
+    setUploadingAsset(true);
+    try {
+      const remoteUrl = await uploadPersistentProfileImage('avatar', file);
+      if (remoteUrl) {
+        setEditAvatar(remoteUrl);
+        notify('Picture uploaded. Tap Save Changes to apply.');
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not upload profile picture';
+      setEditError(msg);
+      notify(msg);
+    } finally {
+      setUploadingAsset(false);
+    }
+  };
+
+  const handleCoverImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (!isOwnProfile) return;
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadingAsset(true);
+    try {
+      const remoteUrl = await uploadPersistentProfileImage('cover', file);
+      if (!remoteUrl) return;
+      const saveRes = await updateProfileApi(targetProfileId, {
+        customCoverUrl: remoteUrl,
+      });
+      if (!saveRes.ok && saveRes.status !== 401) {
+        notify(saveRes.error || 'Could not save custom cover');
+        return;
+      }
+      onUpdateProfile({ customCoverUrl: remoteUrl });
+      setCoverStudioOpen(false);
+      notify('Custom cover saved!');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not upload custom cover');
+    } finally {
+      setUploadingAsset(false);
+    }
+  };
+
+  const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isOwnProfile) return;
+    setEditError(null);
+
+    const nextName = editName.trim();
+    const rawHandle = editHandle.trim();
+    const nextHandle = rawHandle
+      ? rawHandle.startsWith('@')
+        ? rawHandle
+        : `@${rawHandle}`
+      : user.handle;
+
+    if (nextName !== user.name && nameCooldownDays > 0) {
+      setEditError(`Display Name can only be changed every 14 days (${nameCooldownDays} day(s) remaining).`);
+      return;
+    }
+    if (nextHandle.toLowerCase() !== user.handle.toLowerCase() && handleCooldownDays > 0) {
+      setEditError(`Username can only be changed every 30 days (${handleCooldownDays} day(s) remaining).`);
+      return;
+    }
+
     const countryObj =
       COUNTRY_OPTIONS.find((c) => c.code === editCountry) || COUNTRY_OPTIONS[0];
-    onUpdateProfile({
-      name: editName.trim() || user.name,
-      bio: editBio.trim() || user.bio,
-      avatar: editAvatar,
-      countryCode: countryObj.code,
-      countryName: countryObj.name,
-      countryFlag: countryObj.flag,
-      gender: editGender,
-      birthday: editBirthday,
-      city: editCity,
-    });
-    setEditing(false);
-    notify('Profile updated');
+
+    setSavingProfile(true);
+    try {
+      const safeAvatar =
+        editAvatar && !editAvatar.startsWith('blob:') ? editAvatar : user.avatar;
+      const apiRes = await updateProfileApi(targetProfileId, {
+        name: nextName || user.name,
+        handle: nextHandle,
+        bio: editBio.trim(),
+        avatar: safeAvatar,
+        countryCode: countryObj.code,
+        gender: editGender,
+        birthday: editBirthday,
+        city: editCity.trim(),
+      });
+
+      if (!apiRes.ok && apiRes.status !== 401) {
+        setEditError(apiRes.error || 'Could not update profile');
+        return;
+      }
+
+      const now = Date.now();
+      const canonical = apiRes.profile;
+      const resolvedCountryCode = canonical?.countryCode || countryObj.code;
+      const resolvedCountry =
+        COUNTRY_OPTIONS.find((c) => c.code === resolvedCountryCode) || countryObj;
+
+      onUpdateProfile({
+        name: canonical?.name || nextName || user.name,
+        handle: canonical?.handle || nextHandle,
+        bio: canonical?.bio ?? editBio.trim(),
+        avatar: canonical?.avatar || safeAvatar,
+        coverId: (canonical?.coverId as ProfileCoverId) || user.coverId,
+        customCoverUrl:
+          canonical?.customCoverUrl !== undefined
+            ? canonical.customCoverUrl || undefined
+            : user.customCoverUrl,
+        countryCode: resolvedCountry.code,
+        countryName: resolvedCountry.name,
+        countryFlag: resolvedCountry.flag,
+        gender: canonical?.gender ?? editGender,
+        birthday: canonical?.birthday ?? editBirthday,
+        city: canonical?.city ?? editCity.trim(),
+        nameUpdatedAt:
+          canonical?.nameUpdatedAt ??
+          (nextName && nextName !== user.name ? now : user.nameUpdatedAt),
+        handleUpdatedAt:
+          canonical?.handleUpdatedAt ??
+          (nextHandle.toLowerCase() !== user.handle.toLowerCase() ? now : user.handleUpdatedAt),
+      });
+      setEditing(false);
+      notify('Profile updated');
+    } finally {
+      setSavingProfile(false);
+    }
   };
+
+  const giftCollection = profile?.giftCollection || [];
+  const profileVideos = profile
+    ? videos.filter((v) =>
+        isOwnProfile
+          ? !v.authorId ||
+            v.authorId === user.id ||
+            (Boolean(user.uid) && v.authorId === user.uid) ||
+            v.handle === user.handle
+          : v.authorId === profile.id || v.handle === profile.handle
+      )
+    : [];
 
   const gridItems =
     activeTab === 'Liked'
-      ? videos.filter((v) => v.likedByMe || v.id === 'v1')
+      ? profileVideos.filter((v) => v.likedByMe)
       : activeTab === 'Saved'
-      ? videos.filter((v) => v.savedByMe || v.id === 'v2')
+      ? profileVideos.filter((v) => v.savedByMe)
       : activeTab === 'Watched'
-      ? videos.filter((v) => v.watchedByMe || v.id !== 'v4')
+      ? profileVideos.filter((v) => v.watchedByMe)
       : activeTab === 'Live'
-      ? [
-          {
-            id: 'lv1',
-            poster: PORTRAITS.sania,
-            viewsDisplay: '12.8K',
-            displayName: 'PK Showdown Replay',
-          },
-          {
-            id: 'lv2',
-            poster: PORTRAITS.ayesha,
-            viewsDisplay: '8.9K',
-            displayName: 'Night Music Stream',
-          },
-          {
-            id: 'lv3',
-            poster: PORTRAITS.mehak,
-            viewsDisplay: '6.2K',
-            displayName: 'VIP Lounge Chat',
-          },
-        ]
-      : [
-          ...videos,
-          {
-            id: 'pv5',
-            poster: PORTRAITS.ali,
-            viewsDisplay: '310K',
-            displayName: 'Collab',
-          },
-          {
-            id: 'pv6',
-            poster: PORTRAITS.zain,
-            viewsDisplay: '198K',
-            displayName: 'Backstage',
-          },
-        ];
+      ? []
+      : profileVideos;
 
   return (
     <div className="relative flex-1 flex flex-col bg-[#060204] overflow-y-auto no-scrollbar">
@@ -211,7 +437,13 @@ export const ProfileScreen: React.FC<ProfileProps> = ({
       <header className="relative z-20 px-4 pt-3 flex items-center justify-between">
         <button
           type="button"
-          onClick={() => onNavigate('home')}
+          onClick={() => {
+            if (!isOwnProfile && onBackToOwnProfile) {
+              onBackToOwnProfile();
+            } else {
+              onNavigate('home');
+            }
+          }}
           aria-label="Back"
           className="w-8 h-8 flex items-center justify-center text-white"
         >
@@ -219,17 +451,19 @@ export const ProfileScreen: React.FC<ProfileProps> = ({
         </button>
 
         <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => {
-              setPreviewCoverId(user.coverId);
-              setCoverStudioOpen(true);
-            }}
-            className="px-2.5 py-1 rounded-full vm-gloss-dark-btn text-[10px] font-bold text-[#FFE07D] flex items-center gap-1"
-          >
-            <Palette className="w-3 h-3" />
-            <span>Covers (5)</span>
-          </button>
+          {isOwnProfile && (
+            <button
+              type="button"
+              onClick={() => {
+                setPreviewCoverId(user.coverId);
+                setCoverStudioOpen(true);
+              }}
+              className="px-2.5 py-1 rounded-full vm-gloss-dark-btn text-[10px] font-bold text-[#FFE07D] flex items-center gap-1"
+            >
+              <Palette className="w-3 h-3" />
+              <span>Covers (5)</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setActiveModal('qr')}
@@ -240,7 +474,10 @@ export const ProfileScreen: React.FC<ProfileProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => notify('Profile link copied!')}
+            onClick={() => {
+              navigator.clipboard?.writeText(profile?.id || '').catch(() => {});
+              notify('Profile ID copied!');
+            }}
             aria-label="Share Profile"
             className="w-8 h-8 rounded-full bg-black/55 border border-white/15 flex items-center justify-center text-zinc-200 hover:text-white"
           >
@@ -249,296 +486,400 @@ export const ProfileScreen: React.FC<ProfileProps> = ({
         </div>
       </header>
 
-      {/* Profile Header with 5 Selectable Cover Backgrounds */}
-      <div className="relative -mt-6 pt-6 flex flex-col items-center">
-        <div
-          className={`absolute inset-x-0 top-0 h-48 bg-gradient-to-b ${activeCoverMeta.gradientClass} pointer-events-none transition-all duration-300`}
-        >
-          <PhoenixWingsCover variant={activeCoverMeta.wingColor} />
+      {loadingProfile ? (
+        <div className="flex-1 flex items-center justify-center text-xs text-zinc-400">
+          Loading profile...
         </div>
-
-        {/* Royal Crown directly above Avatar */}
-        <div className="relative z-10 -mb-2.5">
-          <CrownIcon className="w-14 h-9" />
-        </div>
-
-        {/* Circular Profile Picture with Red/Gold VIP Frame & Online Status */}
-        <div
-          className="relative z-10 w-24 h-24 rounded-full p-[3px] shadow-[0_0_26px_rgba(229,9,20,0.75)]"
-          style={{
-            background: `linear-gradient(180deg, #FFE07D 0%, ${activeCoverMeta.accentHex} 55%, #F5B82E 100%)`,
-          }}
-        >
-          <div className="w-full h-full rounded-full p-[2px] bg-[#090204]">
-            <img
-              src={user.avatar}
-              alt={user.name}
-              referrerPolicy="no-referrer"
-              className="w-full h-full rounded-full object-cover"
-            />
-          </div>
-          {user.online && (
-            <span
-              title="Online"
-              className="absolute top-1.5 right-1.5 w-3.5 h-3.5 rounded-full bg-emerald-500 border-2 border-[#090204]"
-            />
-          )}
+      ) : !profile ? (
+        <div className="flex-1 flex flex-col items-center justify-center px-6 text-center space-y-3">
+          <div className="text-sm font-bold text-white">Profile not found</div>
+          <p className="text-xs text-zinc-400">
+            This creator profile could not be loaded right now.
+          </p>
           <button
             type="button"
-            onClick={() => onNavigate('vip')}
-            className="absolute -bottom-1.5 left-1/2 -translate-x-1/2 px-2 py-0.5 rounded-full vm-gloss-gold text-[9px] font-black tracking-wide whitespace-nowrap"
+            onClick={() => (onBackToOwnProfile ? onBackToOwnProfile() : onNavigate('home'))}
+            className="px-4 py-2 rounded-full vm-gloss-dark-btn text-xs font-bold text-white"
           >
-            VIP {user.vipLevel}
+            Go Back
           </button>
         </div>
-
-        {/* Username, Verification, Country Flag & Copyable ID */}
-        <div className="relative z-10 mt-3.5 flex items-center gap-1.5">
-          <h1 className="text-[18px] font-display font-bold text-white">{user.name}</h1>
-          {user.verified && <VerifiedBadge className="w-4 h-4" />}
-          <span className="text-sm" title={user.countryName}>
-            {user.countryFlag}
-          </span>
-        </div>
-
-        <button
-          type="button"
-          onClick={handleCopyUserId}
-          className="relative z-10 text-xs text-zinc-300 font-mono-num mt-0.5 inline-flex items-center gap-1.5 hover:text-white"
-        >
-          <span>ID : {user.id}</span>
-          {copiedId ? (
-            <Check className="w-3 h-3 text-emerald-400" />
-          ) : (
-            <Copy className="w-3 h-3 text-zinc-400" />
-          )}
-        </button>
-
-        <p className="relative z-10 mt-1 px-6 text-center text-[11px] text-zinc-300">
-          {user.bio}
-        </p>
-
-        {/* Badges Strip */}
-        <div className="relative z-10 mt-2 px-4 flex flex-wrap items-center justify-center gap-1">
-          <span className="px-2 py-0.5 rounded-full bg-purple-800/80 border border-purple-400/50 text-[9px] font-bold text-white">
-            Lv.{user.level}
-          </span>
-          <span className="px-2 py-0.5 rounded-full vm-gloss-gold text-[9px] font-black">
-            Top Gifter
-          </span>
-          <span className="px-2 py-0.5 rounded-full vm-gloss-red text-[9px] font-bold text-white">
-            Top 1 Rank
-          </span>
-          <span className="px-2 py-0.5 rounded-full bg-white/10 border border-white/20 text-[9px] font-semibold text-zinc-200">
-            Royal Family
-          </span>
-          <span className="px-2 py-0.5 rounded-full bg-white/10 border border-[#F5B82E]/40 text-[9px] font-semibold text-[#FFE07D]">
-            Agency
-          </span>
-        </div>
-
-        {/* Complete Profile Statistics */}
-        <div className="relative z-10 mt-3 w-full px-4 grid grid-cols-4 gap-1 text-center">
-          <button type="button" onClick={() => setActiveModal('followers')}>
-            <div className="text-sm font-extrabold text-white font-mono-num">
-              {user.followersDisplay}
-            </div>
-            <div className="text-[10px] text-zinc-400">Followers</div>
-          </button>
-          <button type="button" onClick={() => setActiveModal('following')}>
-            <div className="text-sm font-extrabold text-white font-mono-num">
-              {user.followingCount}
-            </div>
-            <div className="text-[10px] text-zinc-400">Following</div>
-          </button>
-          <div>
-            <div className="text-sm font-extrabold text-white font-mono-num">
-              {user.likesDisplay}
-            </div>
-            <div className="text-[10px] text-zinc-400">Likes</div>
-          </div>
-          <div>
-            <div className="text-sm font-extrabold text-white font-mono-num">
-              {user.videosCount}
-            </div>
-            <div className="text-[10px] text-zinc-400">Videos</div>
-          </div>
-        </div>
-
-        <div className="relative z-10 mt-2 w-full px-4 grid grid-cols-4 gap-1 text-center py-2 mx-4 rounded-2xl bg-black/45 border border-white/10 max-w-[356px]">
-          <div>
-            <div className="text-xs font-bold text-[#FFE07D] font-mono-num">
-              {user.visitorsCount.toLocaleString()}
-            </div>
-            <div className="text-[9px] text-zinc-400">Visitors</div>
-          </div>
-          <div>
-            <div className="text-xs font-bold text-[#FFE07D] font-mono-num">
-              {user.profilePoints.toLocaleString()}
-            </div>
-            <div className="text-[9px] text-zinc-400">Points</div>
-          </div>
-          <div>
-            <div className="text-xs font-bold text-purple-300 font-mono-num">
-              Lv.{user.wealthLevel}
-            </div>
-            <div className="text-[9px] text-zinc-400">Wealth</div>
-          </div>
-          <div>
-            <div className="text-xs font-bold text-pink-300 font-mono-num">
-              Lv.{user.charmLevel}
-            </div>
-            <div className="text-[9px] text-zinc-400">Charm</div>
-          </div>
-        </div>
-
-        {/* Action Buttons: Edit Profile + Follow Preview + Settings */}
-        <div className="relative z-10 mt-3 w-full px-4 flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              setEditName(user.name);
-              setEditBio(user.bio);
-              setEditAvatar(user.avatar);
-              setEditCountry(user.countryCode);
-              setEditGender(user.gender);
-              setEditBirthday(user.birthday);
-              setEditCity(user.city);
-              setEditing(true);
-            }}
-            className="flex-1 h-9 rounded-full vm-gloss-dark-btn text-xs font-bold text-white hover:brightness-110"
-          >
-            Edit Profile
-          </button>
-          <button
-            type="button"
-            onClick={() =>
-              onUpdateProfile({
-                followingMe: !user.followingMe,
-                followersCount: user.followingMe
-                  ? user.followersCount - 1
-                  : user.followersCount + 1,
-              })
-            }
-            className={`px-3.5 h-9 rounded-full text-xs font-bold ${
-              user.followingMe ? 'vm-gloss-dark-btn text-zinc-200' : 'vm-gloss-red text-white'
-            }`}
-          >
-            {user.followingMe ? 'Following' : '+ Follow'}
-          </button>
-          <button
-            type="button"
-            onClick={() => onNavigate('settings')}
-            aria-label="Settings"
-            className="w-9 h-9 rounded-xl vm-gloss-dark-btn flex items-center justify-center text-white shrink-0"
-          >
-            <Settings className="w-4 h-4" />
-          </button>
-        </div>
-
-        {/* Profile Actions Row: Upload Video | Achievements | Rankings | Agency | Store/Wallet */}
-        <div className="relative z-10 mt-2.5 w-full px-4 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-          <button
-            type="button"
-            onClick={() => onNavigate('create')}
-            className="px-3 py-1.5 rounded-xl vm-gloss-red text-[10px] font-bold text-white inline-flex items-center gap-1 shrink-0"
-          >
-            <Upload className="w-3 h-3" />
-            <span>Upload Video</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveModal('achievements')}
-            className="px-3 py-1.5 rounded-xl vm-card text-[10px] font-semibold text-[#FFE07D] inline-flex items-center gap-1 shrink-0"
-          >
-            <Award className="w-3 h-3" />
-            <span>Achievements</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveModal('rankings')}
-            className="px-3 py-1.5 rounded-xl vm-card text-[10px] font-semibold text-white inline-flex items-center gap-1 shrink-0"
-          >
-            <Trophy className="w-3 h-3 text-[#FF3847]" />
-            <span>Rankings</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveModal('agency')}
-            className="px-3 py-1.5 rounded-xl vm-card text-[10px] font-semibold text-purple-200 inline-flex items-center gap-1 shrink-0"
-          >
-            <Building2 className="w-3 h-3" />
-            <span>Agency</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => onNavigate('wallet')}
-            className="px-3 py-1.5 rounded-xl vm-card text-[10px] font-semibold text-[#F5B82E] inline-flex items-center gap-1 font-mono-num shrink-0"
-          >
-            <Wallet className="w-3 h-3" />
-            <span>{coins.toLocaleString()}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => onNavigate('store')}
-            className="px-3 py-1.5 rounded-xl vm-card text-[10px] font-semibold text-white inline-flex items-center gap-1 shrink-0"
-          >
-            <ShoppingBag className="w-3 h-3 text-[#FF4657]" />
-            <span>Store</span>
-          </button>
-        </div>
-      </div>
-
-      {/* 5 Profile Tabs: Videos | Live | Liked | Saved | Watched */}
-      <div className="mt-3 px-2 border-b border-white/10 flex items-center justify-around">
-        {(['Videos', 'Live', 'Liked', 'Saved', 'Watched'] as const).map((tab) => {
-          const active = activeTab === tab;
-          return (
-            <button
-              key={tab}
-              type="button"
-              onClick={() => setActiveTab(tab)}
-              className={`relative py-2.5 px-2 text-[11px] font-bold whitespace-nowrap transition-colors ${
-                active ? 'text-white' : 'text-zinc-400 hover:text-zinc-200'
-              }`}
+      ) : (
+        <>
+          <div className="relative -mt-6 pt-6 flex flex-col items-center">
+            <div
+              className={`absolute inset-x-0 top-0 h-52 bg-gradient-to-b ${activeCoverMeta.gradientClass} pointer-events-none transition-all duration-300 overflow-hidden`}
             >
-              {tab === 'Watched' ? 'Watched' : tab}
-              {active && (
-                <span className="absolute left-1/2 -translate-x-1/2 bottom-0 w-9 h-[2.5px] rounded-full bg-[#FF2436] shadow-[0_0_8px_#FF2436]" />
+              {profile.customCoverUrl && !coverStudioOpen ? (
+                <>
+                  <img
+                    src={profile.customCoverUrl}
+                    alt="Profile cover"
+                    className="w-full h-full object-cover opacity-65"
+                  />
+                  <div className="absolute inset-0 bg-gradient-to-b from-black/40 via-transparent to-[#060204]" />
+                </>
+              ) : (
+                <PhoenixWingsCover variant={activeCoverMeta.wingColor} />
+              )}
+            </div>
+
+            {profile.vipLevel > 0 && (
+              <div className="relative z-10 -mb-2.5">
+                <CrownIcon className="w-14 h-9" />
+              </div>
+            )}
+
+            <div className="relative z-10">
+              <div
+                aria-hidden="true"
+                className="absolute -inset-1.5 rounded-full opacity-70 blur-sm"
+                style={{
+                  background: `conic-gradient(from 0deg, #FFE07D, ${activeCoverMeta.accentHex}, #A855F7, #FFE07D)`,
+                }}
+              />
+              <div
+                className="relative w-24 h-24 rounded-full p-[3px] shadow-[0_0_26px_rgba(229,9,20,0.75)]"
+                style={{
+                  background: `linear-gradient(180deg, #FFE07D 0%, ${activeCoverMeta.accentHex} 55%, #F5B82E 100%)`,
+                }}
+              >
+                <div className="w-full h-full rounded-full p-[2px] bg-[#090204]">
+                  <img
+                    src={profile.avatar || DEFAULT_AVATAR_SVG}
+                    alt={profile.name}
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full rounded-full object-cover"
+                  />
+                </div>
+                {profile.online && (
+                  <span
+                    title="Online"
+                    className="absolute top-1.5 right-1.5 w-3.5 h-3.5 rounded-full bg-emerald-500 border-2 border-[#090204]"
+                  />
+                )}
+                {profile.vipLevel > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => isOwnProfile && onNavigate('vip')}
+                    className="absolute -bottom-1.5 left-1/2 -translate-x-1/2 px-2 py-0.5 rounded-full vm-gloss-gold text-[9px] font-black tracking-wide whitespace-nowrap"
+                  >
+                    VIP {profile.vipLevel}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="relative z-10 mt-3.5 flex items-center gap-1.5">
+              <h1 className="text-[18px] font-display font-bold text-white">{profile.name}</h1>
+              {profile.verified && <VerifiedBadge className="w-4 h-4" />}
+              <span className="text-sm" title={profile.countryName}>
+                {profile.countryFlag}
+              </span>
+            </div>
+
+            <div className="relative z-10 text-xs text-[#FFE07D] font-medium mt-0.5">
+              {profile.handle}
+            </div>
+
+            <button
+              type="button"
+              onClick={handleCopyUserId}
+              className="relative z-10 text-xs text-zinc-300 font-mono-num mt-0.5 inline-flex items-center gap-1.5 hover:text-white"
+            >
+              <span>ID : {profile.id || 'Not assigned'}</span>
+              {copiedId ? (
+                <Check className="w-3 h-3 text-emerald-400" />
+              ) : (
+                <Copy className="w-3 h-3 text-zinc-400" />
               )}
             </button>
-          );
-        })}
-      </div>
 
-      {/* 3-Column Video Grid */}
-      <div className="p-2 grid grid-cols-3 gap-1.5 pb-4">
-        {gridItems.map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            onClick={() => onNavigate(activeTab === 'Live' ? 'live' : 'home')}
-            className="relative aspect-[3/4] rounded-xl overflow-hidden border border-[#ff3a4a]/25 bg-[#120508] group"
-          >
-            <img
-              src={item.poster}
-              alt={item.displayName}
-              referrerPolicy="no-referrer"
-              className={`w-full h-full object-cover group-hover:scale-105 transition-transform duration-300 ${
-                'posterCropClass' in item && item.posterCropClass ? item.posterCropClass : ''
-              }`}
-            />
-            <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent" />
-            <div className="absolute bottom-1.5 left-1.5 flex items-center gap-1 text-[10px] font-bold text-white font-mono-num">
-              <Play className="w-2.5 h-2.5 fill-white" />
-              <span>{item.viewsDisplay}</span>
+            {profile.bio && (
+              <p className="relative z-10 mt-1 px-6 text-center text-[11px] text-zinc-300">
+                {profile.bio}
+              </p>
+            )}
+
+            {/* Earned Badges Only (zero fake hardcoded badges) */}
+            {(profile.level > 0 || profile.badges.length > 0) && (
+              <div className="relative z-10 mt-2 px-4 flex flex-wrap items-center justify-center gap-1">
+                {profile.level > 0 && (
+                  <span className="px-2 py-0.5 rounded-full bg-purple-800/80 border border-purple-400/50 text-[9px] font-bold text-white">
+                    Lv.{profile.level}
+                  </span>
+                )}
+                {profile.badges.map((b) => (
+                  <span
+                    key={b}
+                    className="px-2 py-0.5 rounded-full vm-gloss-gold text-[9px] font-black"
+                  >
+                    {b}
+                  </span>
+                ))}
+              </div>
+            )}
+
+            {/* Real Profile Statistics */}
+            <div className="relative z-10 mt-3 w-full px-4 grid grid-cols-4 gap-1 text-center">
+              <button type="button" onClick={() => setActiveModal('followers')}>
+                <div className="text-sm font-extrabold text-white font-mono-num">
+                  {profile.followersCount}
+                </div>
+                <div className="text-[10px] text-zinc-400">Followers</div>
+              </button>
+              <button type="button" onClick={() => setActiveModal('following')}>
+                <div className="text-sm font-extrabold text-white font-mono-num">
+                  {profile.followingCount}
+                </div>
+                <div className="text-[10px] text-zinc-400">Following</div>
+              </button>
+              <div>
+                <div className="text-sm font-extrabold text-white font-mono-num">
+                  {profile.likesDisplay || '0'}
+                </div>
+                <div className="text-[10px] text-zinc-400">Likes</div>
+              </div>
+              <div>
+                <div className="text-sm font-extrabold text-white font-mono-num">
+                  {profile.videosCount}
+                </div>
+                <div className="text-[10px] text-zinc-400">Videos</div>
+              </div>
             </div>
-          </button>
-        ))}
-      </div>
 
-      {/* FIVE SELECTABLE PROFILE COVERS STUDIO (Live Preview + Save) */}
-      {coverStudioOpen && (
+            <div className="relative z-10 mt-2 w-full px-4 grid grid-cols-4 gap-1 text-center py-2 mx-4 rounded-2xl bg-black/45 border border-white/10 max-w-[356px]">
+              <div>
+                <div className="text-xs font-bold text-[#FFE07D] font-mono-num">
+                  {profile.visitorsCount.toLocaleString()}
+                </div>
+                <div className="text-[9px] text-zinc-400">Visitors</div>
+              </div>
+              <div>
+                <div className="text-xs font-bold text-[#FFE07D] font-mono-num">
+                  {profile.profilePoints.toLocaleString()}
+                </div>
+                <div className="text-[9px] text-zinc-400">Points</div>
+              </div>
+              <div>
+                <div className="text-xs font-bold text-purple-300 font-mono-num">
+                  Lv.{profile.wealthLevel}
+                </div>
+                <div className="text-[9px] text-zinc-400">Wealth</div>
+              </div>
+              <div>
+                <div className="text-xs font-bold text-pink-300 font-mono-num">
+                  Lv.{profile.charmLevel}
+                </div>
+                <div className="text-[9px] text-zinc-400">Charm</div>
+              </div>
+            </div>
+
+            {/* Action Row: Strictly Separated Own Profile vs Other User Profile */}
+            {isOwnProfile ? (
+              <div className="relative z-10 mt-3 w-full px-4 flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditName(user.name);
+                    setEditHandle(user.handle);
+                    setEditBio(user.bio);
+                    setEditAvatar(user.avatar);
+                    setEditCountry(user.countryCode);
+                    setEditGender(user.gender);
+                    setEditBirthday(user.birthday);
+                    setEditCity(user.city);
+                    setEditError(null);
+                    setEditing(true);
+                  }}
+                  className="flex-1 h-9 rounded-full vm-gloss-dark-btn text-xs font-bold text-white hover:brightness-110"
+                >
+                  Edit Profile
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('settings')}
+                  aria-label="Settings"
+                  className="w-9 h-9 rounded-xl vm-gloss-dark-btn flex items-center justify-center text-white shrink-0"
+                >
+                  <Settings className="w-4 h-4" />
+                </button>
+              </div>
+            ) : (
+              <div className="relative z-10 mt-3 w-full px-4 flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const next = !isFollowingViewed;
+                    const res = await toggleFollowApi(profile.id, next, profile.name);
+                    if (!res.ok) {
+                      notify(res.error || 'Could not update follow');
+                      return;
+                    }
+                    void toggleFollowInFirestore(profile.id, profile.name, next);
+                    setIsFollowingViewed(next);
+                    if (viewedUser) {
+                      setViewedUser({
+                        ...viewedUser,
+                        followersCount:
+                          res.targetFollowersCount ??
+                          Math.max(0, viewedUser.followersCount + (next ? 1 : -1)),
+                      });
+                    }
+                  }}
+                  className={`flex-1 h-9 rounded-full text-xs font-bold ${
+                    isFollowingViewed ? 'vm-gloss-dark-btn text-zinc-200' : 'vm-gloss-red text-white'
+                  }`}
+                >
+                  {isFollowingViewed ? 'Following' : '+ Follow'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onStartDirectChat?.({
+                      id: profile.id,
+                      name: profile.name,
+                      avatar: profile.avatar,
+                    })
+                  }
+                  className="flex-1 h-9 rounded-full vm-gloss-gold text-xs font-extrabold inline-flex items-center justify-center gap-1.5"
+                >
+                  <MessageCircle className="w-3.5 h-3.5" />
+                  <span>Message</span>
+                </button>
+              </div>
+            )}
+
+            {/* Quick Tools Strip (Own Profile Only for Account/Privacy/Upload/Wallet/Store) */}
+            {isOwnProfile && (
+              <div className="relative z-10 mt-2.5 w-full px-4 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                <button
+                  type="button"
+                  onClick={() => setActiveModal('giftCollection')}
+                  className="px-3 py-1.5 rounded-xl vm-card-gold text-[10px] font-bold text-[#FFE07D] inline-flex items-center gap-1 shrink-0"
+                >
+                  <Gift className="w-3 h-3" />
+                  <span>Gifts ({giftCollection.length})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('vip')}
+                  className="px-3 py-1.5 rounded-xl vm-gloss-gold text-[10px] font-black inline-flex items-center gap-1 shrink-0"
+                >
+                  <Crown className="w-3 h-3" />
+                  <span>VIP Access</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveModal('accountInfo')}
+                  className="px-3 py-1.5 rounded-xl vm-card text-[10px] font-semibold text-white inline-flex items-center gap-1 shrink-0"
+                >
+                  <UserCheck className="w-3 h-3 text-emerald-400" />
+                  <span>Account</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveModal('privacy')}
+                  className="px-3 py-1.5 rounded-xl vm-card text-[10px] font-semibold text-purple-200 inline-flex items-center gap-1 shrink-0"
+                >
+                  <Shield className="w-3 h-3 text-purple-400" />
+                  <span>Privacy</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('create')}
+                  className="px-3 py-1.5 rounded-xl vm-gloss-red text-[10px] font-bold text-white inline-flex items-center gap-1 shrink-0"
+                >
+                  <Upload className="w-3 h-3" />
+                  <span>Upload Video</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('wallet')}
+                  className="px-3 py-1.5 rounded-xl vm-card text-[10px] font-semibold text-[#F5B82E] inline-flex items-center gap-1 font-mono-num shrink-0"
+                >
+                  <Wallet className="w-3 h-3" />
+                  <span>{coins.toLocaleString()}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('store')}
+                  className="px-3 py-1.5 rounded-xl vm-card text-[10px] font-semibold text-white inline-flex items-center gap-1 shrink-0"
+                >
+                  <ShoppingBag className="w-3 h-3 text-[#FF4657]" />
+                  <span>Store</span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* 5 Profile Tabs */}
+          <div className="mt-3 px-2 border-b border-white/10 flex items-center justify-around">
+            {(['Videos', 'Live', 'Liked', 'Saved', 'Watched'] as const).map((tab) => {
+              const active = activeTab === tab;
+              return (
+                <button
+                  key={tab}
+                  type="button"
+                  onClick={() => setActiveTab(tab)}
+                  className={`relative py-2.5 px-2 text-[11px] font-bold whitespace-nowrap transition-colors ${
+                    active ? 'text-white' : 'text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  {tab}
+                  {active && (
+                    <span className="absolute left-1/2 -translate-x-1/2 bottom-0 w-9 h-[2.5px] rounded-full bg-[#FF2436] shadow-[0_0_8px_#FF2436]" />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Video Grid or Clean Empty State */}
+          {gridItems.length === 0 ? (
+            <div className="flex-1 py-10 px-6 text-center space-y-2">
+              <div className="text-xs font-semibold text-zinc-400">
+                No {activeTab.toLowerCase()} yet.
+              </div>
+              {isOwnProfile && activeTab === 'Videos' && (
+                <button
+                  type="button"
+                  onClick={() => onNavigate('create')}
+                  className="px-4 py-1.5 rounded-full vm-gloss-red text-[11px] font-bold text-white"
+                >
+                  + Upload Your First Video
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="p-2 grid grid-cols-3 gap-1.5 pb-4">
+              {gridItems.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => onNavigate('home')}
+                  className="relative aspect-[3/4] rounded-xl overflow-hidden border border-[#ff3a4a]/25 bg-[#120508] group"
+                >
+                  <img
+                    src={item.poster || DEFAULT_AVATAR_SVG}
+                    alt={item.displayName}
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                  />
+                  <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent" />
+                  <div className="absolute bottom-1.5 left-1.5 flex items-center gap-1 text-[10px] font-bold text-white font-mono-num">
+                    <Play className="w-2.5 h-2.5 fill-white" />
+                    <span>{item.viewsDisplay}</span>
+                  </div>
+                </button>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+
+      {/* FIVE SELECTABLE PROFILE COVERS STUDIO (Own Profile Only) */}
+      {isOwnProfile && coverStudioOpen && (
         <div className="absolute inset-0 z-50 bg-black/85 backdrop-blur-md flex flex-col justify-end">
           <div className="rounded-t-3xl bg-[#110409] border-t border-[#F5B82E]/60 p-4 space-y-3">
             <div className="flex items-center justify-between">
@@ -547,7 +888,7 @@ export const ProfileScreen: React.FC<ProfileProps> = ({
                   Select Profile Cover (5 Themes)
                 </h2>
                 <p className="text-[10px] text-zinc-400">
-                  Preview live above behind your avatar before applying
+                  Preview live above before applying
                 </p>
               </div>
               <button
@@ -590,23 +931,43 @@ export const ProfileScreen: React.FC<ProfileProps> = ({
               })}
             </div>
 
-            <button
-              type="button"
-              onClick={() => {
-                onUpdateProfile({ coverId: previewCoverId });
-                setCoverStudioOpen(false);
-                notify('Profile cover saved!');
-              }}
-              className="w-full h-10 rounded-full vm-gloss-gold font-extrabold text-xs"
-            >
-              Apply & Save Cover
-            </button>
+            <div className="flex items-center gap-2">
+              <label className="px-3.5 h-10 rounded-full vm-gloss-dark-btn text-[11px] font-bold text-white inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0">
+                <Upload className="w-3.5 h-3.5 text-[#FFE07D]" />
+                <span>{uploadingAsset ? 'Uploading...' : 'Custom Photo'}</span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  onChange={handleCoverImageUpload}
+                  className="hidden"
+                />
+              </label>
+              <button
+                type="button"
+                onClick={async () => {
+                  const res = await updateProfileApi(targetProfileId, {
+                    coverId: previewCoverId,
+                    customCoverUrl: '',
+                  });
+                  if (!res.ok && res.status !== 401) {
+                    notify(res.error || 'Could not save profile cover');
+                    return;
+                  }
+                  onUpdateProfile({ coverId: previewCoverId, customCoverUrl: undefined });
+                  setCoverStudioOpen(false);
+                  notify('Profile cover saved!');
+                }}
+                className="flex-1 h-10 rounded-full vm-gloss-gold font-extrabold text-xs"
+              >
+                Apply &amp; Save Theme
+              </button>
+            </div>
           </div>
         </div>
       )}
 
-      {/* COMPLETE EDIT PROFILE MODAL */}
-      {editing && (
+      {/* EDIT PROFILE MODAL (Own Profile Only — 14d Name & 30d Username Cooldowns + Uniqueness) */}
+      {isOwnProfile && editing && (
         <div className="absolute inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
           <form
             onSubmit={handleSaveProfile}
@@ -623,17 +984,16 @@ export const ProfileScreen: React.FC<ProfileProps> = ({
               </button>
             </div>
 
-            {/* Change Profile Picture + Change Cover */}
             <div className="flex items-center gap-3">
               <img
-                src={editAvatar}
+                src={editAvatar || DEFAULT_AVATAR_SVG}
                 alt="Avatar preview"
                 referrerPolicy="no-referrer"
                 className="w-14 h-14 rounded-full object-cover border-2 border-[#F5B82E]"
               />
               <div className="flex-1 flex flex-wrap gap-1.5">
                 <label className="px-3 py-1.5 rounded-full vm-gloss-red text-[10px] font-bold text-white cursor-pointer">
-                  Change Picture
+                  {uploadingAsset ? 'Uploading...' : 'Change Picture'}
                   <input
                     type="file"
                     accept="image/*"
@@ -656,12 +1016,39 @@ export const ProfileScreen: React.FC<ProfileProps> = ({
             </div>
 
             <div>
-              <label className="text-[10px] text-zinc-400 block mb-1">Username</label>
+              <div className="flex items-center justify-between mb-1">
+                <label className="text-[10px] text-zinc-400">Display Name (14-day limit)</label>
+                {nameCooldownDays > 0 && (
+                  <span className="text-[9px] text-amber-300 inline-flex items-center gap-0.5">
+                    <Clock className="w-2.5 h-2.5" /> {nameCooldownDays}d left
+                  </span>
+                )}
+              </div>
               <input
                 type="text"
                 value={editName}
                 onChange={(e) => setEditName(e.target.value)}
-                className="w-full h-9 rounded-xl vm-input px-3 text-xs text-white"
+                disabled={nameCooldownDays > 0}
+                className="w-full h-9 rounded-xl vm-input px-3 text-xs text-white disabled:opacity-60"
+              />
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label className="text-[10px] text-zinc-400">Username / Handle (Unique · 30-day limit)</label>
+                {handleCooldownDays > 0 && (
+                  <span className="text-[9px] text-amber-300 inline-flex items-center gap-0.5">
+                    <Clock className="w-2.5 h-2.5" /> {handleCooldownDays}d left
+                  </span>
+                )}
+              </div>
+              <input
+                type="text"
+                value={editHandle}
+                onChange={(e) => setEditHandle(e.target.value)}
+                disabled={handleCooldownDays > 0}
+                placeholder="@your_handle"
+                className="w-full h-9 rounded-xl vm-input px-3 text-xs text-white disabled:opacity-60"
               />
             </div>
 
@@ -706,6 +1093,7 @@ export const ProfileScreen: React.FC<ProfileProps> = ({
                   onChange={(e) => setEditGender(e.target.value)}
                   className="w-full h-9 rounded-xl vm-input px-2.5 text-xs text-white"
                 >
+                  <option value="Not set" className="bg-[#120508]">Not set</option>
                   <option value="Female" className="bg-[#120508]">Female</option>
                   <option value="Male" className="bg-[#120508]">Male</option>
                   <option value="Other" className="bg-[#120508]">Other</option>
@@ -722,17 +1110,24 @@ export const ProfileScreen: React.FC<ProfileProps> = ({
               </div>
             </div>
 
+            {editError && (
+              <div className="p-2.5 rounded-xl bg-red-950/70 border border-red-500/50 text-[11px] text-red-200">
+                {editError}
+              </div>
+            )}
+
             <button
               type="submit"
-              className="w-full h-10 rounded-full vm-gloss-red font-bold text-xs text-white"
+              disabled={savingProfile}
+              className="w-full h-10 rounded-full vm-gloss-red font-bold text-xs text-white disabled:opacity-50"
             >
-              Save Changes
+              {savingProfile ? 'Saving...' : 'Save Changes'}
             </button>
           </form>
         </div>
       )}
 
-      {/* SECONDARY ACTION MODALS (QR, Followers, Following, Achievements, Rankings, Agency) */}
+      {/* SECONDARY ACTION MODALS */}
       {activeModal && (
         <div className="absolute inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-5">
           <div className="w-full vm-card-gold rounded-3xl p-4 space-y-3">
@@ -740,8 +1135,12 @@ export const ProfileScreen: React.FC<ProfileProps> = ({
               <h2 className="text-sm font-display font-bold text-[#FFE07D] capitalize">
                 {activeModal === 'qr'
                   ? 'Profile QR Code'
-                  : activeModal === 'agency'
-                  ? 'Official Agency Application'
+                  : activeModal === 'giftCollection'
+                  ? 'Gift Collection Showcase'
+                  : activeModal === 'accountInfo'
+                  ? 'Account Information'
+                  : activeModal === 'privacy'
+                  ? 'Quick Privacy Controls'
                   : activeModal}
               </h2>
               <button
@@ -753,113 +1152,145 @@ export const ProfileScreen: React.FC<ProfileProps> = ({
               </button>
             </div>
 
-            {activeModal === 'qr' && (
+            {activeModal === 'qr' && profile && (
               <div className="flex flex-col items-center py-2 space-y-2">
                 <div className="p-3 rounded-2xl bg-white">
                   <QrCode className="w-28 h-28 text-black" />
                 </div>
-                <span className="text-xs font-bold text-white">{user.name}</span>
+                <span className="text-xs font-bold text-white">{profile.name}</span>
                 <span className="text-[11px] text-zinc-400 font-mono-num">
-                  ID : {user.id}
+                  ID : {profile.id}
                 </span>
               </div>
             )}
 
-            {(activeModal === 'followers' || activeModal === 'following') && (
-              <div className="space-y-2 max-h-56 overflow-y-auto no-scrollbar">
-                {[
-                  { name: 'Ayesha Khan', id: '991240', avatar: PORTRAITS.ayesha },
-                  { name: 'Ali_Raj', id: '449102', avatar: PORTRAITS.ali },
-                  { name: 'Mehak 💕', id: '551289', avatar: PORTRAITS.mehak },
-                  { name: 'Zain', id: '309481', avatar: PORTRAITS.zain },
-                ].map((p) => (
-                  <div
-                    key={p.id}
-                    className="vm-card rounded-xl p-2 flex items-center justify-between"
-                  >
-                    <div className="flex items-center gap-2">
-                      <img
-                        src={p.avatar}
-                        alt={p.name}
-                        referrerPolicy="no-referrer"
-                        className="w-8 h-8 rounded-full object-cover"
-                      />
-                      <div>
-                        <div className="text-xs font-bold text-white">{p.name}</div>
-                        <div className="text-[10px] text-zinc-400 font-mono-num">
-                          ID: {p.id}
+            {activeModal === 'giftCollection' && (
+              giftCollection.length === 0 ? (
+                <div className="py-6 text-center text-xs text-zinc-400">
+                  No gifts received yet.
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 gap-2">
+                  {giftCollection.map((gc) => (
+                    <div
+                      key={gc.name}
+                      className="vm-card rounded-2xl p-2.5 flex items-center gap-2.5"
+                    >
+                      <GiftArtwork id={gc.art} className="w-10 h-10 shrink-0" />
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-white truncate">{gc.name}</div>
+                        <div className="text-[10px] font-bold text-[#FFE07D] font-mono-num">
+                          Received x{gc.count}
                         </div>
                       </div>
                     </div>
+                  ))}
+                </div>
+              )
+            )}
+
+            {activeModal === 'accountInfo' && profile && (
+              <div className="space-y-2 text-xs">
+                {[
+                  { label: 'User ID', value: profile.id || 'Pending' },
+                  { label: 'Handle', value: profile.handle },
+                  { label: 'Region', value: `${profile.countryFlag} ${profile.countryName}` },
+                  { label: 'VIP & Level', value: `VIP ${profile.vipLevel} · Lv.${profile.level}` },
+                  {
+                    label: 'Auth Status',
+                    value: auth.currentUser
+                      ? auth.currentUser.emailVerified
+                        ? 'Firebase Verified'
+                        : 'Firebase Signed In'
+                      : 'Local Session',
+                  },
+                ].map((row) => (
+                  <div
+                    key={row.label}
+                    className="vm-card rounded-xl px-3 py-2 flex items-center justify-between gap-2"
+                  >
+                    <span className="text-zinc-400">{row.label}</span>
+                    <span className="font-bold text-white truncate">{row.value}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {activeModal === 'privacy' && isOwnProfile && (
+              <div className="space-y-2.5">
+                {[
+                  {
+                    key: 'messages' as const,
+                    label: 'Allow Direct Messages',
+                    value: privacyMessages,
+                  },
+                  {
+                    key: 'online' as const,
+                    label: 'Show Online Activity',
+                    value: privacyOnline,
+                  },
+                  {
+                    key: 'private' as const,
+                    label: 'Private Account Mode',
+                    value: privacyPrivate,
+                  },
+                ].map((item) => (
+                  <div
+                    key={item.label}
+                    className="vm-card rounded-xl px-3 py-2.5 flex items-center justify-between"
+                  >
+                    <span className="text-xs font-semibold text-white">{item.label}</span>
                     <button
                       type="button"
-                      onClick={() => onNavigate('inbox')}
-                      className="px-2.5 py-1 rounded-full vm-gloss-red text-[10px] font-bold text-white"
+                      onClick={() => {
+                        const nextMessages =
+                          item.key === 'messages' ? !privacyMessages : privacyMessages;
+                        const nextOnline = item.key === 'online' ? !privacyOnline : privacyOnline;
+                        const nextPrivate =
+                          item.key === 'private' ? !privacyPrivate : privacyPrivate;
+                        setPrivacyMessages(nextMessages);
+                        setPrivacyOnline(nextOnline);
+                        setPrivacyPrivate(nextPrivate);
+                        void updatePrivacySettingsInFirestore({
+                          privacyAllowMessages: nextMessages,
+                          privacyShowOnline: nextOnline,
+                          privacyPrivateAccount: nextPrivate,
+                        }).catch(() => {});
+                      }}
+                      className={`w-10 h-5 rounded-full p-0.5 transition-colors ${
+                        item.value ? 'bg-[#E50914]' : 'bg-zinc-700'
+                      }`}
                     >
-                      Message
+                      <div
+                        className={`w-4 h-4 rounded-full bg-white transition-transform ${
+                          item.value ? 'translate-x-5' : 'translate-x-0'
+                        }`}
+                      />
                     </button>
                   </div>
                 ))}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveModal(null);
+                    onNavigate('settings');
+                  }}
+                  className="w-full h-9 rounded-full vm-gloss-dark-btn text-[11px] font-bold text-[#FFE07D]"
+                >
+                  Open Full Settings &amp; Privacy
+                </button>
               </div>
             )}
 
-            {activeModal === 'achievements' && (
-              <div className="grid grid-cols-2 gap-2">
-                {[
-                  'Royal Crown Host',
-                  '1M+ Followers',
-                  '100 PK Wins',
-                  'Top Gifter Elite',
-                ].map((a) => (
-                  <div key={a} className="vm-card rounded-xl p-2.5 text-center space-y-1">
-                    <Award className="w-6 h-6 text-[#FFE07D] mx-auto" />
-                    <div className="text-[11px] font-bold text-white">{a}</div>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {activeModal === 'rankings' && (
-              <div className="space-y-2">
-                {[
-                  { rank: 1, name: 'Sania Khan ♡', score: '56.4M' },
-                  { rank: 2, name: 'Ayesha Khan', score: '42.1M' },
-                  { rank: 3, name: 'Ali_Raj', score: '31.8M' },
-                ].map((r) => (
-                  <div
-                    key={r.rank}
-                    className="vm-card rounded-xl px-3 py-2 flex items-center justify-between"
-                  >
-                    <span className="text-xs font-bold text-white">
-                      #{r.rank} {r.name}
-                    </span>
-                    <span className="text-xs font-bold text-[#FFE07D] font-mono-num">
-                      {r.score}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {activeModal === 'agency' && (
-              <div className="space-y-3">
-                <p className="text-xs text-zinc-300">
-                  Apply to join the official VidMate LIVE Creator Agency for host bonuses,
-                  PK events & verified badges.
-                </p>
-                {agencySubmitted ? (
-                  <div className="p-3 rounded-xl bg-emerald-950/60 border border-emerald-500/40 text-xs text-emerald-300 text-center font-semibold">
-                    Application submitted for {user.name} (ID: {user.id})!
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => setAgencySubmitted(true)}
-                    className="w-full h-10 rounded-full vm-gloss-gold text-xs font-extrabold"
-                  >
-                    Submit Agency Application
-                  </button>
-                )}
+            {(activeModal === 'followers' || activeModal === 'following') && profile && (
+              <div className="py-6 text-center text-xs text-zinc-400">
+                {activeModal === 'followers'
+                  ? profile.followersCount === 0
+                    ? 'No followers yet.'
+                    : `${profile.followersCount} verified follower(s).`
+                  : profile.followingCount === 0
+                  ? 'Not following anyone yet.'
+                  : `Following ${profile.followingCount} creator(s).`}
               </div>
             )}
           </div>
@@ -876,21 +1307,31 @@ export const ProfileScreen: React.FC<ProfileProps> = ({
 };
 
 interface InboxProps {
+  currentUser: UserProfile;
   threads: InboxThread[];
+  initialThreadId?: string | null;
+  onClearInitialThread?: () => void;
   notifications: NotificationItem[];
   callHistory: CallRecord[];
   profilePoints: number;
   coins: number;
+  onCreateThread: (thread: InboxThread) => void;
   onSendMessage: (
     threadId: string,
     payload: {
+      id?: string;
       text: string;
       kind?: 'text' | 'image' | 'video' | 'voice' | 'gift';
       mediaUrl?: string;
       durationSec?: number;
       giftName?: string;
+      replyToId?: string;
+      replyToText?: string;
+      replyToSender?: string;
     }
   ) => void;
+  onEditMessage: (threadId: string, msgId: string, text: string, updated?: DirectMessage) => void;
+  onDeleteMessage: (threadId: string, msgId: string, updated?: DirectMessage) => void;
   onDeleteThread: (threadId: string) => void;
   onToggleBlockThread: (threadId: string) => void;
   onAcceptRequest: (threadId: string) => void;
@@ -901,12 +1342,17 @@ interface InboxProps {
 }
 
 export const InboxScreen: React.FC<InboxProps> = ({
+  currentUser,
   threads,
+  initialThreadId,
+  onClearInitialThread,
   notifications,
   callHistory,
   profilePoints,
-  coins,
+  onCreateThread,
   onSendMessage,
+  onEditMessage,
+  onDeleteMessage,
   onDeleteThread,
   onToggleBlockThread,
   onAcceptRequest,
@@ -929,9 +1375,24 @@ export const InboxScreen: React.FC<InboxProps> = ({
   const [draft, setDraft] = useState('');
   const [showGiftTray, setShowGiftTray] = useState(false);
   const [showEmojiTray, setShowEmojiTray] = useState(false);
+  const [replyingTo, setReplyingTo] = useState<DirectMessage | null>(null);
+  const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
+  const [editDraft, setEditDraft] = useState('');
+
+  const [newChatOpen, setNewChatOpen] = useState(false);
+  const [userSearchQuery, setUserSearchQuery] = useState('');
+  const [registeredUsers, setRegisteredUsers] = useState<ServerUserProfile[]>([]);
+
+  // Real Voice Note Recording State (MediaRecorder)
+  const [isRecordingVoice, setIsRecordingVoice] = useState(false);
+  const [voiceSeconds, setVoiceSeconds] = useState(0);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const voiceChunksRef = useRef<Blob[]>([]);
+  const voiceTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const voiceStartRef = useRef<number>(0);
+
   const [toast, setToast] = useState<string | null>(null);
 
-  // Active Audio / Video Call State (with strict one-time 50-point deduction on Audio Call Accept!)
   const [callState, setCallState] = useState<null | {
     callId: string;
     name: string;
@@ -946,8 +1407,19 @@ export const InboxScreen: React.FC<InboxProps> = ({
     pointsDeducted: boolean;
   }>(null);
 
-  // Ref guard guarantees 50 points are deducted AT MOST ONCE per accepted audio call
   const deductedCallIdsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    if (initialThreadId) {
+      setSelectedId(initialThreadId);
+      onClearInitialThread?.();
+    }
+  }, [initialThreadId, onClearInitialThread]);
+
+  useEffect(() => {
+    if (!newChatOpen) return;
+    void searchRegisteredUsersApi(userSearchQuery).then(setRegisteredUsers);
+  }, [newChatOpen, userSearchQuery]);
 
   useEffect(() => {
     if (!callState || callState.phase !== 'active') return;
@@ -966,15 +1438,11 @@ export const InboxScreen: React.FC<InboxProps> = ({
     setTimeout(() => setToast(null), 2200);
   };
 
-  const triggerIncomingCall = (
-    type: 'audio' | 'video',
-    name = 'Ayesha Khan',
-    avatar = PORTRAITS.ayesha
-  ) => {
+  const startCall = (type: 'audio' | 'video', name: string, avatar: string) => {
     setCallState({
       callId: `call-${Date.now()}`,
       name,
-      avatar,
+      avatar: avatar || DEFAULT_AVATAR_SVG,
       type,
       phase: 'incoming',
       durationSec: 0,
@@ -989,10 +1457,7 @@ export const InboxScreen: React.FC<InboxProps> = ({
   const handleAcceptCall = () => {
     if (!callState) return;
     let shouldDeduct50 = false;
-    if (
-      callState.type === 'audio' &&
-      !deductedCallIdsRef.current.has(callState.callId)
-    ) {
+    if (callState.type === 'audio' && !deductedCallIdsRef.current.has(callState.callId)) {
       deductedCallIdsRef.current.add(callState.callId);
       shouldDeduct50 = true;
     }
@@ -1016,11 +1481,7 @@ export const InboxScreen: React.FC<InboxProps> = ({
 
     setCallState((prev) =>
       prev
-        ? {
-            ...prev,
-            phase: 'active',
-            pointsDeducted: shouldDeduct50 || prev.pointsDeducted,
-          }
+        ? { ...prev, phase: 'active', pointsDeducted: shouldDeduct50 || prev.pointsDeducted }
         : null
     );
   };
@@ -1028,7 +1489,6 @@ export const InboxScreen: React.FC<InboxProps> = ({
   const handleRejectOrEndCall = () => {
     if (!callState) return;
     if (callState.phase === 'incoming') {
-      // Rejected / missed call -> ZERO points deducted!
       onRecordCall(
         {
           id: callState.callId,
@@ -1067,10 +1527,146 @@ export const InboxScreen: React.FC<InboxProps> = ({
 
   const activeThread = threads.find((t) => t.id === selectedId) || null;
   const filteredThreads = threads.filter(
-    (t) =>
-      !t.blocked &&
-      t.name.toLowerCase().includes(search.toLowerCase())
+    (t) => !t.blocked && t.name.toLowerCase().includes(search.toLowerCase())
   );
+
+  // Real Microphone Voice Note Recording
+  const handleStartVoiceRecord = async () => {
+    if (isRecordingVoice || !activeThread) return;
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      notify('Microphone recording is not supported in this browser.');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const recorder = new MediaRecorder(stream);
+      voiceChunksRef.current = [];
+      voiceStartRef.current = Date.now();
+      setVoiceSeconds(0);
+      setIsRecordingVoice(true);
+
+      voiceTimerRef.current = setInterval(() => {
+        setVoiceSeconds((s) => s + 1);
+      }, 1000);
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) voiceChunksRef.current.push(ev.data);
+      };
+
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((tr) => tr.stop());
+        if (voiceTimerRef.current) clearInterval(voiceTimerRef.current);
+        const durationSec = Math.max(1, Math.round((Date.now() - voiceStartRef.current) / 1000));
+        const blob = new Blob(voiceChunksRef.current, { type: recorder.mimeType || 'audio/webm' });
+        setIsRecordingVoice(false);
+        if (blob.size === 0) return;
+
+        let finalUrl = URL.createObjectURL(blob);
+        try {
+          if (auth.currentUser) {
+            finalUrl = await uploadVoiceAsset(auth.currentUser.uid, blob);
+          } else {
+            const reader = new FileReader();
+            const base64 = await new Promise<string>((resolve) => {
+              reader.onloadend = () => resolve(String(reader.result || '').split(',')[1] || '');
+              reader.readAsDataURL(blob);
+            });
+            if (base64) {
+              const uploaded = await uploadVoiceRecordingApi(
+                base64,
+                blob.type || 'audio/webm',
+                durationSec
+              );
+              if (uploaded?.mediaUrl) finalUrl = uploaded.mediaUrl;
+            }
+          }
+        } catch {
+          // keep local object URL playback if offline
+        }
+
+        const serverMsg = await sendInboxMessageApi(activeThread.id, {
+          text: `Voice note (${durationSec}s)`,
+          kind: 'voice',
+          mediaUrl: finalUrl,
+          durationSec,
+          replyToId: replyingTo?.id,
+          replyToText: replyingTo?.text,
+          replyToSender: replyingTo?.fromMe ? currentUser.name : activeThread.name,
+        });
+        onSendMessage(activeThread.id, {
+          id: serverMsg?.id,
+          text: `Voice note (${durationSec}s)`,
+          kind: 'voice',
+          mediaUrl: serverMsg?.mediaUrl || finalUrl,
+          durationSec,
+          replyToId: replyingTo?.id,
+          replyToText: replyingTo?.text,
+          replyToSender: replyingTo?.fromMe ? currentUser.name : activeThread.name,
+        });
+        setReplyingTo(null);
+      };
+
+      mediaRecorderRef.current = recorder;
+      recorder.start();
+    } catch {
+      notify('Microphone permission denied.');
+    }
+  };
+
+  const handleStopVoiceRecord = () => {
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      mediaRecorderRef.current.stop();
+    }
+  };
+
+  const handleSendTextOrMedia = async (payload: {
+    text: string;
+    kind?: DirectMessage['kind'];
+    mediaUrl?: string;
+    durationSec?: number;
+    giftName?: string;
+  }) => {
+    if (!activeThread) return;
+    const replyMeta = replyingTo
+      ? {
+          replyToId: replyingTo.id,
+          replyToText: replyingTo.deleted ? 'Deleted message' : replyingTo.text,
+          replyToSender: replyingTo.fromMe ? currentUser.name : activeThread.name,
+        }
+      : {};
+    const serverMsg = await sendInboxMessageApi(activeThread.id, {
+      ...payload,
+      ...replyMeta,
+    });
+    onSendMessage(activeThread.id, {
+      id: serverMsg?.id,
+      ...payload,
+      ...replyMeta,
+    });
+    setReplyingTo(null);
+  };
+
+  const handleSaveEditMessage = async (msg: DirectMessage) => {
+    if (!activeThread || !editDraft.trim()) return;
+    const res = await editInboxMessageApi(activeThread.id, msg.id, editDraft.trim());
+    if (res.ok) {
+      onEditMessage(activeThread.id, msg.id, editDraft.trim(), res.message);
+    } else {
+      onEditMessage(activeThread.id, msg.id, editDraft.trim());
+    }
+    setEditingMsgId(null);
+    setEditDraft('');
+  };
+
+  const handleDeleteMessage = async (msg: DirectMessage) => {
+    if (!activeThread) return;
+    const res = await deleteInboxMessageApi(activeThread.id, msg.id);
+    if (res.ok) {
+      onDeleteMessage(activeThread.id, msg.id, res.message);
+    } else {
+      onDeleteMessage(activeThread.id, msg.id);
+    }
+  };
 
   // AUDIO OR VIDEO CALL OVERLAY SCREEN
   if (callState) {
@@ -1099,11 +1695,10 @@ export const InboxScreen: React.FC<InboxProps> = ({
         )}
         <div className="absolute inset-0 bg-gradient-to-b from-black/75 via-transparent to-black/90 pointer-events-none" />
 
-        {/* Self Preview PiP in Active Video Call */}
         {callState.type === 'video' && callState.phase === 'active' && (
           <div className="relative z-20 self-end m-4 w-20 h-28 rounded-2xl overflow-hidden border-2 border-[#F5B82E] bg-black shadow-xl">
             <img
-              src={PORTRAITS.sania}
+              src={currentUser.avatar || DEFAULT_AVATAR_SVG}
               alt="You"
               referrerPolicy="no-referrer"
               className="w-full h-full object-cover"
@@ -1141,7 +1736,6 @@ export const InboxScreen: React.FC<InboxProps> = ({
           )}
         </div>
 
-        {/* Call Controls */}
         <div className="relative z-20 px-6 pb-8">
           {callState.phase === 'incoming' ? (
             <div className="flex items-center justify-around">
@@ -1242,7 +1836,7 @@ export const InboxScreen: React.FC<InboxProps> = ({
     );
   }
 
-  // ONE-TO-ONE PRIVATE CHAT VIEW
+  // ONE-TO-ONE PRIVATE CHAT VIEW (with Reply, Edit, Delete, Real Voice Recording)
   if (activeThread) {
     return (
       <div className="relative flex-1 flex flex-col bg-[#060204] overflow-hidden">
@@ -1250,13 +1844,17 @@ export const InboxScreen: React.FC<InboxProps> = ({
           <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
-              onClick={() => setSelectedId(null)}
+              onClick={() => {
+                setSelectedId(null);
+                setReplyingTo(null);
+                setEditingMsgId(null);
+              }}
               className="w-8 h-8 flex items-center justify-center text-white shrink-0"
             >
               <ArrowLeft className="w-5 h-5" />
             </button>
             <img
-              src={activeThread.avatar}
+              src={activeThread.avatar || DEFAULT_AVATAR_SVG}
               alt={activeThread.name}
               referrerPolicy="no-referrer"
               className="w-9 h-9 rounded-full object-cover border border-[#F5B82E] shrink-0"
@@ -1277,9 +1875,7 @@ export const InboxScreen: React.FC<InboxProps> = ({
           <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
-              onClick={() =>
-                triggerIncomingCall('audio', activeThread.name, activeThread.avatar)
-              }
+              onClick={() => startCall('audio', activeThread.name, activeThread.avatar)}
               title="Audio Call (50 pts on accept)"
               className="w-8 h-8 rounded-full vm-gloss-dark-btn flex items-center justify-center text-[#FFE07D]"
             >
@@ -1287,9 +1883,7 @@ export const InboxScreen: React.FC<InboxProps> = ({
             </button>
             <button
               type="button"
-              onClick={() =>
-                triggerIncomingCall('video', activeThread.name, activeThread.avatar)
-              }
+              onClick={() => startCall('video', activeThread.name, activeThread.avatar)}
               title="Video Call"
               className="w-8 h-8 rounded-full vm-gloss-dark-btn flex items-center justify-center text-white"
             >
@@ -1347,45 +1941,149 @@ export const InboxScreen: React.FC<InboxProps> = ({
         )}
 
         <div className="flex-1 overflow-y-auto px-4 py-4 space-y-3 no-scrollbar">
-          {activeThread.messages.map((m) => (
-            <div
-              key={m.id}
-              className={`flex flex-col ${m.fromMe ? 'items-end' : 'items-start'}`}
-            >
-              <div
-                className={`max-w-[78%] px-3.5 py-2 rounded-2xl text-xs leading-relaxed ${
-                  m.fromMe
-                    ? 'vm-gloss-red text-white rounded-br-sm'
-                    : 'vm-card text-zinc-100 rounded-bl-sm'
-                }`}
-              >
-                {m.kind === 'image' && m.mediaUrl ? (
-                  <img
-                    src={m.mediaUrl}
-                    alt="Shared"
-                    referrerPolicy="no-referrer"
-                    className="w-40 h-40 object-cover rounded-xl mb-1"
-                  />
-                ) : m.kind === 'voice' ? (
-                  <div className="flex items-center gap-2">
-                    <Mic className="w-3.5 h-3.5 text-[#FFE07D]" />
-                    <span>Voice message · 0:{String(m.durationSec || 8).padStart(2, '0')}</span>
-                  </div>
-                ) : m.kind === 'gift' ? (
-                  <div className="flex items-center gap-1.5 font-bold text-[#FFE07D]">
-                    <Gift className="w-3.5 h-3.5" />
-                    <span>{m.text}</span>
-                  </div>
-                ) : (
-                  m.text
-                )}
-              </div>
-              <span className="text-[9px] text-zinc-500 mt-1 px-1">{m.time}</span>
+          {activeThread.messages.length === 0 ? (
+            <div className="py-12 text-center text-xs text-zinc-400">
+              Start a conversation with {activeThread.name}
             </div>
-          ))}
+          ) : (
+            activeThread.messages.map((m) => {
+              const isOwn = m.fromMe || m.senderId === currentUser.id;
+              return (
+                <div
+                  key={m.id}
+                  className={`flex flex-col ${isOwn ? 'items-end' : 'items-start'}`}
+                >
+                  <div
+                    className={`max-w-[82%] px-3.5 py-2 rounded-2xl text-xs leading-relaxed ${
+                      isOwn
+                        ? 'vm-gloss-red text-white rounded-br-sm'
+                        : 'vm-card text-zinc-100 rounded-bl-sm'
+                    }`}
+                  >
+                    {m.replyToText && !m.deleted && (
+                      <div className="mb-1.5 px-2 py-1 rounded-lg bg-black/35 border-l-2 border-[#F5B82E] text-[10px] text-zinc-200">
+                        <div className="font-bold text-[#FFE07D]">{m.replyToSender || 'Reply'}</div>
+                        <div className="truncate">{m.replyToText}</div>
+                      </div>
+                    )}
+
+                    {m.deleted ? (
+                      <span className="italic text-zinc-300/80">This message was deleted</span>
+                    ) : editingMsgId === m.id ? (
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={editDraft}
+                          onChange={(e) => setEditDraft(e.target.value)}
+                          className="h-7 px-2 rounded bg-black/40 text-xs text-white border border-white/25"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => void handleSaveEditMessage(m)}
+                          className="px-2 py-1 rounded bg-emerald-600 text-[10px] font-bold text-white"
+                        >
+                          Save
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingMsgId(null)}
+                          className="px-2 py-1 rounded bg-zinc-700 text-[10px] text-white"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : m.kind === 'image' && m.mediaUrl ? (
+                      <img
+                        src={m.mediaUrl}
+                        alt="Shared"
+                        referrerPolicy="no-referrer"
+                        className="w-40 h-40 object-cover rounded-xl mb-1"
+                      />
+                    ) : m.kind === 'voice' ? (
+                      <div className="space-y-1">
+                        <div className="flex items-center gap-2">
+                          <Mic className="w-3.5 h-3.5 text-[#FFE07D]" />
+                          <span>Voice Note · {m.durationSec || 1}s</span>
+                        </div>
+                        {m.mediaUrl && (
+                          <audio
+                            controls
+                            src={m.mediaUrl}
+                            className="h-8 max-w-[200px]"
+                          />
+                        )}
+                      </div>
+                    ) : m.kind === 'gift' ? (
+                      <div className="flex items-center gap-1.5 font-bold text-[#FFE07D]">
+                        <Gift className="w-3.5 h-3.5" />
+                        <span>{m.text}</span>
+                      </div>
+                    ) : (
+                      <span>{m.text}</span>
+                    )}
+                  </div>
+
+                  {/* Message Meta & Actions: Reply, Own Edit, Own Delete */}
+                  <div className="flex items-center gap-2 mt-1 px-1 text-[9px] text-zinc-500">
+                    <span>{m.time}</span>
+                    {m.edited && !m.deleted && <span className="text-[#FFE07D]">Edited</span>}
+                    {!m.deleted && (
+                      <button
+                        type="button"
+                        onClick={() => setReplyingTo(m)}
+                        className="text-zinc-400 hover:text-white inline-flex items-center gap-0.5"
+                      >
+                        <Reply className="w-2.5 h-2.5" /> Reply
+                      </button>
+                    )}
+                    {isOwn && !m.deleted && m.kind !== 'voice' && m.kind !== 'gift' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingMsgId(m.id);
+                          setEditDraft(m.text);
+                        }}
+                        className="text-zinc-400 hover:text-[#FFE07D] inline-flex items-center gap-0.5"
+                      >
+                        <Pencil className="w-2.5 h-2.5" /> Edit
+                      </button>
+                    )}
+                    {isOwn && !m.deleted && (
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteMessage(m)}
+                        className="text-zinc-400 hover:text-red-400 inline-flex items-center gap-0.5"
+                      >
+                        <Trash2 className="w-2.5 h-2.5" /> Delete
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })
+          )}
         </div>
 
-        {/* Emoji / Gift Quick Trays */}
+        {/* Replying To Banner */}
+        {replyingTo && (
+          <div className="px-3 py-1.5 bg-[#16050a] border-t border-[#F5B82E]/40 flex items-center justify-between gap-2">
+            <div className="min-w-0 text-[10px]">
+              <div className="font-bold text-[#FFE07D]">
+                Replying to {replyingTo.fromMe ? currentUser.name : activeThread.name}
+              </div>
+              <div className="text-zinc-300 truncate">{replyingTo.text}</div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setReplyingTo(null)}
+              className="w-6 h-6 rounded-full bg-white/10 flex items-center justify-center text-white shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {/* Emoji / Gift Trays */}
         {showEmojiTray && (
           <div className="px-4 py-2 border-t border-white/10 flex items-center justify-around bg-[#110408]">
             {['❤️', '🔥', '👑', '💜', '😍', '🎉', '🌹'].map((em) => (
@@ -1393,7 +2091,7 @@ export const InboxScreen: React.FC<InboxProps> = ({
                 key={em}
                 type="button"
                 onClick={() => {
-                  onSendMessage(activeThread.id, { text: em, kind: 'text' });
+                  void handleSendTextOrMedia({ text: em, kind: 'text' });
                   setShowEmojiTray(false);
                 }}
                 className="text-lg hover:scale-125 transition-transform"
@@ -1415,7 +2113,7 @@ export const InboxScreen: React.FC<InboxProps> = ({
                     notify('Not enough coins');
                     return;
                   }
-                  onSendMessage(activeThread.id, {
+                  void handleSendTextOrMedia({
                     text: `Sent ${g.name} 🎁`,
                     kind: 'gift',
                     giftName: g.name,
@@ -1431,88 +2129,86 @@ export const InboxScreen: React.FC<InboxProps> = ({
           </div>
         )}
 
-        {/* Chat Composer: Emoji, Image, Video, Voice, Gift, Send */}
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (!draft.trim()) return;
-            onSendMessage(activeThread.id, { text: draft.trim(), kind: 'text' });
-            setDraft('');
-          }}
-          className="p-2.5 border-t border-white/10 flex items-center gap-1.5"
-        >
-          <button
-            type="button"
-            onClick={() => setShowEmojiTray(!showEmojiTray)}
-            className="w-8 h-8 rounded-full vm-gloss-dark-btn flex items-center justify-center text-zinc-200 shrink-0"
+        {/* Chat Composer */}
+        {isRecordingVoice ? (
+          <div className="p-2.5 border-t border-[#ff3a4a]/40 bg-[#1a050c] flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs text-white font-semibold">
+              <span className="w-2.5 h-2.5 rounded-full bg-[#FF2436] animate-pulse" />
+              <span>Recording Voice · 0:{String(voiceSeconds).padStart(2, '0')}</span>
+            </div>
+            <button
+              type="button"
+              onClick={handleStopVoiceRecord}
+              className="px-4 py-1.5 rounded-full vm-gloss-red text-xs font-bold text-white inline-flex items-center gap-1"
+            >
+              <Square className="w-3 h-3 fill-white" /> Stop &amp; Send
+            </button>
+          </div>
+        ) : (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!draft.trim()) return;
+              const text = draft.trim();
+              setDraft('');
+              void handleSendTextOrMedia({ text, kind: 'text' });
+            }}
+            className="p-2.5 border-t border-white/10 flex items-center gap-1.5"
           >
-            <Smile className="w-4 h-4" />
-          </button>
-          <label className="w-8 h-8 rounded-full vm-gloss-dark-btn flex items-center justify-center text-zinc-200 shrink-0 cursor-pointer">
-            <ImageIcon className="w-4 h-4" />
+            <button
+              type="button"
+              onClick={() => setShowEmojiTray(!showEmojiTray)}
+              className="w-8 h-8 rounded-full vm-gloss-dark-btn flex items-center justify-center text-zinc-200 shrink-0"
+            >
+              <Smile className="w-4 h-4" />
+            </button>
+            <label className="w-8 h-8 rounded-full vm-gloss-dark-btn flex items-center justify-center text-zinc-200 shrink-0 cursor-pointer">
+              <ImageIcon className="w-4 h-4" />
+              <input
+                type="file"
+                accept="image/*"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (!file) return;
+                  void handleSendTextOrMedia({
+                    text: 'Photo',
+                    kind: 'image',
+                    mediaUrl: URL.createObjectURL(file),
+                  });
+                }}
+                className="hidden"
+              />
+            </label>
+            <button
+              type="button"
+              onClick={() => void handleStartVoiceRecord()}
+              title="Record Real Voice Message"
+              className="w-8 h-8 rounded-full vm-gloss-dark-btn flex items-center justify-center text-[#FFE07D] shrink-0"
+            >
+              <Mic className="w-4 h-4" />
+            </button>
             <input
-              type="file"
-              accept="image/*"
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (!file) return;
-                onSendMessage(activeThread.id, {
-                  text: 'Photo',
-                  kind: 'image',
-                  mediaUrl: URL.createObjectURL(file),
-                });
-              }}
-              className="hidden"
+              type="text"
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              placeholder="Message..."
+              className="flex-1 h-9 rounded-full vm-input px-3 text-xs text-white placeholder:text-zinc-500 min-w-0"
             />
-          </label>
-          <button
-            type="button"
-            onClick={() =>
-              onSendMessage(activeThread.id, {
-                text: 'Shared Video Clip 🎬',
-                kind: 'video',
-              })
-            }
-            title="Share Video"
-            className="w-8 h-8 rounded-full vm-gloss-dark-btn flex items-center justify-center text-zinc-200 shrink-0"
-          >
-            <Film className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() =>
-              onSendMessage(activeThread.id, {
-                text: 'Voice note',
-                kind: 'voice',
-                durationSec: 9,
-              })
-            }
-            title="Send Voice Message"
-            className="w-8 h-8 rounded-full vm-gloss-dark-btn flex items-center justify-center text-[#FFE07D] shrink-0"
-          >
-            <Mic className="w-4 h-4" />
-          </button>
-          <input
-            type="text"
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            placeholder="Message..."
-            className="flex-1 h-9 rounded-full vm-input px-3 text-xs text-white placeholder:text-zinc-500 min-w-0"
-          />
-          <button
-            type="button"
-            onClick={() => setShowGiftTray(!showGiftTray)}
-            className="w-8 h-8 rounded-full vm-gloss-gold flex items-center justify-center shrink-0"
-          >
-            <Gift className="w-4 h-4" />
-          </button>
-          <button
-            type="submit"
-            className="w-8 h-8 rounded-full vm-gloss-red flex items-center justify-center text-white shrink-0"
-          >
-            <Send className="w-3.5 h-3.5" />
-          </button>
-        </form>
+            <button
+              type="button"
+              onClick={() => setShowGiftTray(!showGiftTray)}
+              className="w-8 h-8 rounded-full vm-gloss-gold flex items-center justify-center shrink-0"
+            >
+              <Gift className="w-4 h-4" />
+            </button>
+            <button
+              type="submit"
+              className="w-8 h-8 rounded-full vm-gloss-red flex items-center justify-center text-white shrink-0"
+            >
+              <Send className="w-3.5 h-3.5" />
+            </button>
+          </form>
+        )}
       </div>
     );
   }
@@ -1553,12 +2249,21 @@ export const InboxScreen: React.FC<InboxProps> = ({
           <ArrowLeft className="w-5 h-5" />
         </button>
         <h1 className="text-base font-display font-bold text-white">Inbox</h1>
-        <span className="px-2.5 py-0.5 rounded-full vm-gloss-dark-btn text-[10px] font-bold text-[#FFE07D] font-mono-num">
-          {profilePoints.toLocaleString()} pts
-        </span>
+        <div className="flex items-center gap-1.5">
+          <span className="px-2 py-0.5 rounded-full vm-gloss-dark-btn text-[10px] font-bold text-[#FFE07D] font-mono-num">
+            {profilePoints.toLocaleString()} pts
+          </span>
+          <button
+            type="button"
+            onClick={() => setNewChatOpen(true)}
+            className="px-2.5 py-1 rounded-full vm-gloss-red text-[10px] font-bold text-white inline-flex items-center gap-1"
+          >
+            <UserPlus className="w-3 h-3" />
+            <span>New</span>
+          </button>
+        </div>
       </header>
 
-      {/* Search + 7 Main Inbox Tabs */}
       <div className="px-4 pb-2 space-y-2.5">
         <div className="relative">
           <Search className="w-4 h-4 text-[#FF4657] absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -1587,91 +2292,83 @@ export const InboxScreen: React.FC<InboxProps> = ({
             </button>
           ))}
         </div>
-
-        {/* Quick Call Triggers (Demonstrating Incoming Audio 50-Pt System & Video Call) */}
-        <div className="grid grid-cols-2 gap-2">
-          <button
-            type="button"
-            onClick={() => triggerIncomingCall('audio', 'Ayesha Khan', PORTRAITS.ayesha)}
-            className="h-9 rounded-2xl vm-card-gold text-[11px] font-bold text-[#FFE07D] inline-flex items-center justify-center gap-1.5"
-          >
-            <PhoneCall className="w-3.5 h-3.5" />
-            <span>Audio Call (50 pts)</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => triggerIncomingCall('video', 'Ali_Raj', PORTRAITS.ali)}
-            className="h-9 rounded-2xl vm-card text-[11px] font-bold text-white inline-flex items-center justify-center gap-1.5"
-          >
-            <VideoIcon className="w-3.5 h-3.5 text-[#FF3847]" />
-            <span>Video Call</span>
-          </button>
-        </div>
       </div>
 
-      {/* Scrollable Content */}
       <div className="flex-1 overflow-y-auto px-4 pb-4 space-y-3 no-scrollbar">
-        {/* MESSAGES & REQUESTS */}
         {showMessages && (
           <div className="space-y-2">
             <div className="text-xs font-bold text-[#F5B82E]">
-              Messages & Requests ({filteredThreads.length})
+              Messages &amp; Requests ({filteredThreads.length})
             </div>
-            {filteredThreads.map((thread) => (
-              <div
-                key={thread.id}
-                className="vm-card rounded-2xl p-3 flex items-center gap-3"
-              >
+            {filteredThreads.length === 0 ? (
+              <div className="vm-card rounded-2xl p-5 text-center space-y-2">
+                <div className="text-xs text-zinc-400">
+                  No conversations yet. Start a direct chat with a registered user.
+                </div>
                 <button
                   type="button"
-                  onClick={() => setSelectedId(thread.id)}
-                  className="flex-1 flex items-center gap-3 text-left min-w-0"
+                  onClick={() => setNewChatOpen(true)}
+                  className="px-4 py-1.5 rounded-full vm-gloss-red text-[11px] font-bold text-white"
                 >
-                  <div className="relative shrink-0">
-                    <img
-                      src={thread.avatar}
-                      alt={thread.name}
-                      referrerPolicy="no-referrer"
-                      className="w-11 h-11 rounded-full object-cover border border-[#ff3a4a]/60"
-                    />
-                    {thread.online && (
-                      <span className="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-emerald-500 border-2 border-[#0e0306]" />
-                    )}
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1 min-w-0">
-                        <span className="text-xs font-bold text-white truncate">
-                          {thread.name}
-                        </span>
-                        {thread.verified && <VerifiedBadge className="w-3 h-3" />}
-                        {thread.isRequest && (
-                          <span className="px-1.5 py-0.2 rounded bg-purple-800 text-[8px] font-bold text-white">
-                            Request
-                          </span>
-                        )}
-                      </div>
-                      <span className="text-[10px] text-zinc-400 shrink-0">
-                        {thread.time}
-                      </span>
-                    </div>
-                    <p className="text-[11px] text-zinc-300 truncate mt-0.5">
-                      {thread.lastMessage}
-                    </p>
-                  </div>
+                  + Start New Chat
                 </button>
-
-                {thread.unread > 0 && (
-                  <span className="min-w-[18px] h-[18px] px-1 rounded-full vm-gloss-red text-[9px] font-bold text-white flex items-center justify-center shrink-0">
-                    {thread.unread}
-                  </span>
-                )}
               </div>
-            ))}
+            ) : (
+              filteredThreads.map((thread) => (
+                <div
+                  key={thread.id}
+                  className="vm-card rounded-2xl p-3 flex items-center gap-3"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setSelectedId(thread.id)}
+                    className="flex-1 flex items-center gap-3 text-left min-w-0"
+                  >
+                    <div className="relative shrink-0">
+                      <img
+                        src={thread.avatar || DEFAULT_AVATAR_SVG}
+                        alt={thread.name}
+                        referrerPolicy="no-referrer"
+                        className="w-11 h-11 rounded-full object-cover border border-[#ff3a4a]/60"
+                      />
+                      {thread.online && (
+                        <span className="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-emerald-500 border-2 border-[#0e0306]" />
+                      )}
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1 min-w-0">
+                          <span className="text-xs font-bold text-white truncate">
+                            {thread.name}
+                          </span>
+                          {thread.verified && <VerifiedBadge className="w-3 h-3" />}
+                          {thread.isRequest && (
+                            <span className="px-1.5 py-0.2 rounded bg-purple-800 text-[8px] font-bold text-white">
+                              Request
+                            </span>
+                          )}
+                        </div>
+                        <span className="text-[10px] text-zinc-400 shrink-0">
+                          {thread.time}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-zinc-300 truncate mt-0.5">
+                        {thread.lastMessage}
+                      </p>
+                    </div>
+                  </button>
+
+                  {thread.unread > 0 && (
+                    <span className="min-w-[18px] h-[18px] px-1 rounded-full vm-gloss-red text-[9px] font-bold text-white flex items-center justify-center shrink-0">
+                      {thread.unread}
+                    </span>
+                  )}
+                </div>
+              ))
+            )}
           </div>
         )}
 
-        {/* CALLS / MISSED CALLS / CALL HISTORY */}
         {(showCalls || activeTab === 'All') && (
           <div className="space-y-2">
             <div className="flex items-center justify-between">
@@ -1682,48 +2379,44 @@ export const InboxScreen: React.FC<InboxProps> = ({
                 Audio accept: −50 pts once
               </span>
             </div>
-            {visibleCalls.map((call) => (
-              <div
-                key={call.id}
-                className="vm-card rounded-2xl p-2.5 flex items-center justify-between gap-2"
-              >
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <img
-                    src={call.avatar}
-                    alt={call.name}
-                    referrerPolicy="no-referrer"
-                    className="w-10 h-10 rounded-full object-cover border border-[#ff3a4a]/50"
-                  />
-                  <div className="min-w-0">
-                    <div className="text-xs font-bold text-white truncate">
-                      {call.name}
-                    </div>
-                    <div className="text-[10px] text-zinc-400 flex items-center gap-1.5">
-                      {call.direction === 'missed' ? (
-                        <PhoneMissed className="w-3 h-3 text-red-400" />
-                      ) : call.type === 'video' ? (
-                        <VideoIcon className="w-3 h-3 text-purple-300" />
-                      ) : (
-                        <Phone className="w-3 h-3 text-emerald-400" />
-                      )}
-                      <span>
-                        {call.type.toUpperCase()} · {call.duration} · {call.time}
-                      </span>
+            {visibleCalls.length === 0 ? (
+              <div className="vm-card rounded-2xl p-4 text-center text-xs text-zinc-400">
+                No call history yet.
+              </div>
+            ) : (
+              visibleCalls.map((call) => (
+                <div
+                  key={call.id}
+                  className="vm-card rounded-2xl p-2.5 flex items-center justify-between gap-2"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <img
+                      src={call.avatar || DEFAULT_AVATAR_SVG}
+                      alt={call.name}
+                      referrerPolicy="no-referrer"
+                      className="w-10 h-10 rounded-full object-cover border border-[#ff3a4a]/50"
+                    />
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-white truncate">
+                        {call.name}
+                      </div>
+                      <div className="text-[10px] text-zinc-400 flex items-center gap-1.5">
+                        {call.direction === 'missed' ? (
+                          <PhoneMissed className="w-3 h-3 text-red-400" />
+                        ) : call.type === 'video' ? (
+                          <VideoIcon className="w-3 h-3 text-purple-300" />
+                        ) : (
+                          <Phone className="w-3 h-3 text-emerald-400" />
+                        )}
+                        <span>
+                          {call.type.toUpperCase()} · {call.duration} · {call.time}
+                        </span>
+                      </div>
                     </div>
                   </div>
-                </div>
-
-                <div className="flex items-center gap-1.5 shrink-0">
-                  {call.pointsDeducted ? (
-                    <span className="px-2 py-0.5 rounded-full bg-amber-950/70 border border-[#F5B82E]/50 text-[9px] font-bold text-[#FFE07D] font-mono-num">
-                      -{call.pointsDeducted} pts
-                    </span>
-                  ) : null}
                   <button
                     type="button"
-                    onClick={() =>
-                      triggerIncomingCall(call.type, call.name, call.avatar)
-                    }
+                    onClick={() => startCall(call.type, call.name, call.avatar)}
                     className="w-8 h-8 rounded-full vm-gloss-red flex items-center justify-center text-white"
                   >
                     {call.type === 'video' ? (
@@ -1733,75 +2426,141 @@ export const InboxScreen: React.FC<InboxProps> = ({
                     )}
                   </button>
                 </div>
-              </div>
-            ))}
+              ))
+            )}
           </div>
         )}
 
-        {/* NOTIFICATIONS */}
         {showNotifications && (
           <div className="space-y-2">
             <div className="flex items-center justify-between">
               <span className="text-xs font-bold text-[#F5B82E]">
                 Notifications ({notifications.length})
               </span>
-              <button
-                type="button"
-                onClick={onMarkAllRead}
-                className="text-[10px] text-zinc-300 hover:text-white"
-              >
-                Mark all read
-              </button>
+              {notifications.length > 0 && (
+                <button
+                  type="button"
+                  onClick={onMarkAllRead}
+                  className="text-[10px] text-zinc-300 hover:text-white"
+                >
+                  Mark all read
+                </button>
+              )}
             </div>
-            {notifications.slice(0, activeTab === 'All' ? 4 : 20).map((item) => (
-              <div
-                key={item.id}
-                className={`vm-card rounded-2xl p-2.5 flex items-center gap-2.5 ${
-                  item.unread ? 'border-[#ff3a4a]/80' : ''
-                }`}
-              >
-                <div className="w-9 h-9 rounded-full vm-gloss-dark-btn flex items-center justify-center shrink-0 overflow-hidden">
-                  {item.avatar ? (
-                    <img
-                      src={item.avatar}
-                      alt={item.actor}
-                      referrerPolicy="no-referrer"
-                      className="w-full h-full object-cover"
-                    />
-                  ) : (
-                    <Bell className="w-4 h-4 text-[#FFE07D]" />
-                  )}
-                </div>
-                <div className="flex-1 min-w-0">
-                  <p className="text-[11px] text-zinc-200 leading-snug">
-                    <strong className="text-white">{item.actor}</strong> {item.text}
-                  </p>
-                  {item.senderMeta && (
-                    <div className="text-[9px] text-[#FFE07D] mt-0.5">
-                      {item.senderMeta}
-                    </div>
-                  )}
-                  <span className="text-[9px] text-zinc-500">{item.time}</span>
-                </div>
-                {item.actionLabel && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (item.type === 'live') onNavigate('live');
-                      else if (item.type === 'room') onNavigate('rooms');
-                      else if (item.type === 'vip') onNavigate('vip');
-                      else notify(`${item.actionLabel} completed!`);
-                    }}
-                    className="px-2.5 py-1 rounded-full vm-gloss-red text-[10px] font-bold text-white shrink-0"
-                  >
-                    {item.actionLabel}
-                  </button>
-                )}
+            {notifications.length === 0 ? (
+              <div className="vm-card rounded-2xl p-4 text-center text-xs text-zinc-400">
+                No notifications yet.
               </div>
-            ))}
+            ) : (
+              notifications.slice(0, activeTab === 'All' ? 4 : 20).map((item) => (
+                <div
+                  key={item.id}
+                  className={`vm-card rounded-2xl p-2.5 flex items-center gap-2.5 ${
+                    item.unread ? 'border-[#ff3a4a]/80' : ''
+                  }`}
+                >
+                  <div className="w-9 h-9 rounded-full vm-gloss-dark-btn flex items-center justify-center shrink-0 overflow-hidden">
+                    {item.avatar ? (
+                      <img
+                        src={item.avatar}
+                        alt={item.actor}
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <Bell className="w-4 h-4 text-[#FFE07D]" />
+                    )}
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <p className="text-[11px] text-zinc-200 leading-snug">
+                      <strong className="text-white">{item.actor}</strong> {item.text}
+                    </p>
+                    <span className="text-[9px] text-zinc-500">{item.time}</span>
+                  </div>
+                </div>
+              ))
+            )}
           </div>
         )}
       </div>
+
+      {/* NEW CHAT USER PICKER MODAL */}
+      {newChatOpen && (
+        <div className="absolute inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full vm-card-gold rounded-3xl p-4 space-y-3 max-h-[80%] flex flex-col">
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-display font-bold text-[#FFE07D]">
+                Start Direct Conversation
+              </h2>
+              <button
+                type="button"
+                onClick={() => setNewChatOpen(false)}
+                className="w-7 h-7 rounded-full bg-white/10 flex items-center justify-center text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <input
+              type="text"
+              value={userSearchQuery}
+              onChange={(e) => setUserSearchQuery(e.target.value)}
+              placeholder="Search registered users..."
+              className="w-full h-9 rounded-xl vm-input px-3 text-xs text-white"
+            />
+            <div className="flex-1 overflow-y-auto space-y-2 no-scrollbar">
+              {registeredUsers.filter((u) => u.id !== currentUser.id).length === 0 ? (
+                <div className="py-6 text-center text-xs text-zinc-400">
+                  No other registered users found yet.
+                </div>
+              ) : (
+                registeredUsers
+                  .filter((u) => u.id !== currentUser.id)
+                  .map((u) => (
+                    <button
+                      key={u.id}
+                      type="button"
+                      onClick={async () => {
+                        const created = await startDmThreadApi(u.id, u.name, u.avatar);
+                        const thread: InboxThread = created || {
+                          id: `dm-${u.id}`,
+                          targetUserId: u.id,
+                          name: u.name,
+                          handle: u.handle,
+                          avatar: u.avatar || DEFAULT_AVATAR_SVG,
+                          lastMessage: '',
+                          time: 'now',
+                          unread: 0,
+                          online: true,
+                          verified: u.verified,
+                          messages: [],
+                        };
+                        onCreateThread(thread);
+                        setNewChatOpen(false);
+                        setSelectedId(thread.id);
+                      }}
+                      className="w-full vm-card rounded-xl p-2.5 flex items-center justify-between hover:brightness-110"
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <img
+                          src={u.avatar || DEFAULT_AVATAR_SVG}
+                          alt={u.name}
+                          className="w-9 h-9 rounded-full object-cover"
+                        />
+                        <div className="text-left">
+                          <div className="text-xs font-bold text-white">{u.name}</div>
+                          <div className="text-[10px] text-zinc-400">{u.handle}</div>
+                        </div>
+                      </div>
+                      <span className="px-2.5 py-1 rounded-full vm-gloss-red text-[10px] font-bold text-white">
+                        Chat
+                      </span>
+                    </button>
+                  ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {toast && (
         <div className="absolute top-14 left-1/2 -translate-x-1/2 z-50 px-4 py-1.5 rounded-full vm-gloss-gold text-xs font-extrabold shadow-lg whitespace-nowrap">
@@ -1894,69 +2653,52 @@ export const NotificationsScreen: React.FC<NotificationsProps> = ({
       </div>
 
       <div className="flex-1 overflow-y-auto px-4 pb-4 space-y-2.5 no-scrollbar">
-        {visible.map((item) => {
-          const badge = typeBadge(item.type);
-          const Icon = badge.icon;
-          return (
-            <div
-              key={item.id}
-              className={`vm-card rounded-2xl p-3 flex items-center gap-3 ${
-                item.unread ? 'border-[#ff3a4a]/80' : ''
-              }`}
-            >
-              <div className="relative shrink-0">
-                {item.avatar ? (
-                  <img
-                    src={item.avatar}
-                    alt={item.actor}
-                    referrerPolicy="no-referrer"
-                    className="w-11 h-11 rounded-full object-cover border border-[#ff3a4a]/50"
-                  />
-                ) : (
-                  <div className="w-11 h-11 rounded-full vm-gloss-gold flex items-center justify-center">
-                    <Crown className="w-5 h-5" />
+        {visible.length === 0 ? (
+          <div className="vm-card rounded-2xl p-6 text-center text-xs text-zinc-400">
+            No notifications yet.
+          </div>
+        ) : (
+          visible.map((item) => {
+            const badge = typeBadge(item.type);
+            const Icon = badge.icon;
+            return (
+              <div
+                key={item.id}
+                className={`vm-card rounded-2xl p-3 flex items-center gap-3 ${
+                  item.unread ? 'border-[#ff3a4a]/80' : ''
+                }`}
+              >
+                <div className="relative shrink-0">
+                  {item.avatar ? (
+                    <img
+                      src={item.avatar}
+                      alt={item.actor}
+                      referrerPolicy="no-referrer"
+                      className="w-11 h-11 rounded-full object-cover border border-[#ff3a4a]/50"
+                    />
+                  ) : (
+                    <div className="w-11 h-11 rounded-full vm-gloss-gold flex items-center justify-center">
+                      <Crown className="w-5 h-5" />
+                    </div>
+                  )}
+                  <div
+                    className={`absolute -bottom-1 -right-1 w-5 h-5 rounded-full flex items-center justify-center border border-black ${badge.cls}`}
+                  >
+                    <Icon className="w-2.5 h-2.5" />
                   </div>
-                )}
-                <div
-                  className={`absolute -bottom-1 -right-1 w-5 h-5 rounded-full flex items-center justify-center border border-black ${badge.cls}`}
-                >
-                  <Icon className="w-2.5 h-2.5" />
+                </div>
+
+                <div className="flex-1 min-w-0">
+                  <p className="text-xs text-zinc-200 leading-snug">
+                    <span className="font-bold text-white">{item.actor} </span>
+                    {item.text}
+                  </p>
+                  <span className="text-[10px] text-zinc-400">{item.time}</span>
                 </div>
               </div>
-
-              <div className="flex-1 min-w-0">
-                <p className="text-xs text-zinc-200 leading-snug">
-                  <span className="font-bold text-white">{item.actor} </span>
-                  {item.text}
-                </p>
-                {item.senderMeta && (
-                  <div className="text-[10px] text-[#FFE07D]">{item.senderMeta}</div>
-                )}
-                <span className="text-[10px] text-zinc-400">{item.time}</span>
-              </div>
-
-              {item.actionLabel && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    onNavigate(
-                      item.type === 'live'
-                        ? 'live'
-                        : item.type === 'room'
-                        ? 'rooms'
-                        : item.type === 'vip'
-                        ? 'vip'
-                        : 'inbox'
-                    )
-                  }
-                  className="px-3 py-1 rounded-full vm-gloss-red text-[10px] font-bold text-white shrink-0"
-                >
-                  {item.actionLabel}
-                </button>
-              )}
-            </div>
-          );
-        })}
+            );
+          })
+        )}
       </div>
     </div>
   );

@@ -7,23 +7,18 @@ import {
   RoomMessage,
   GiftItem,
   CoinPackage,
-  ChatMessage,
   InboxThread,
   CallRecord,
   NotificationItem,
   WalletTransaction,
   UserProfile,
   ProfileCoverId,
+  RoomBackgroundTheme,
 } from '../types';
 
-export const PORTRAITS = {
-  ayesha: '/src/assets/images/creator_ayesha_portrait_1796924669585.jpg',
-  sania: '/src/assets/images/creator_sania_portrait_1796924670179.jpg',
-  ali: '/src/assets/images/creator_ali_portrait_1796924670362.jpg',
-  mehak: '/src/assets/images/creator_mehak_portrait_1796924670212.jpg',
-  zain: '/src/assets/images/creator_zain_portrait_1796924671177.jpg',
-  opponent: '/src/assets/images/pk_opponent_portrait_1796924672449.jpg',
-};
+// Clean inline SVG avatar placeholder for new users without an uploaded photo (zero hardcoded person demo assets)
+export const DEFAULT_AVATAR_SVG =
+  "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 128 128'><defs><linearGradient id='g' x1='0' y1='0' x2='1' y2='1'><stop offset='0%' stop-color='%233d060e'/><stop offset='100%' stop-color='%230c0306'/></linearGradient></defs><rect width='128' height='128' rx='64' fill='url(%23g)'/><circle cx='64' cy='48' r='22' fill='%23F5B82E' fill-opacity='0.85'/><path d='M26 112c6-22 22-34 38-34s32 12 38 34' fill='%23E50914' fill-opacity='0.85'/></svg>";
 
 export const PROFILE_COVERS: {
   id: ProfileCoverId;
@@ -75,293 +70,178 @@ export const PROFILE_COVERS: {
   },
 ];
 
-export const INITIAL_USER: UserProfile = {
-  name: 'Sania Khan ♡',
-  handle: '@SaniaKhan',
-  id: '10293847',
-  bio: 'Live Streamer & Creator | VIP Royal Host',
-  avatar: PORTRAITS.sania,
+export const ROOM_BACKGROUNDS: {
+  id: RoomBackgroundTheme;
+  name: string;
+  subtitle: string;
+  gradientClass: string;
+  glowColor: string;
+  curtainColor: string;
+}[] = [
+  {
+    id: 'Royal',
+    name: 'Royal Crimson',
+    subtitle: 'Velvet Red Stage & Gold Glow',
+    gradientClass: 'from-[#3a040c] via-[#170308] to-[#050103]',
+    glowColor: 'rgba(255,36,54,0.28)',
+    curtainColor: '#7a0714',
+  },
+  {
+    id: 'Luxury',
+    name: 'Imperial Luxury',
+    subtitle: 'Obsidian & 24K Gold Spotlight',
+    gradientClass: 'from-[#382304] via-[#140c02] to-[#050301]',
+    glowColor: 'rgba(245,184,46,0.26)',
+    curtainColor: '#694106',
+  },
+  {
+    id: 'Neon',
+    name: 'Neon Cyber',
+    subtitle: 'Electric Crimson & Violet Pulse',
+    gradientClass: 'from-[#400534] via-[#160324] to-[#05010a]',
+    glowColor: 'rgba(236,72,153,0.28)',
+    curtainColor: '#6b0f56',
+  },
+  {
+    id: 'Nature',
+    name: 'Emerald Oasis',
+    subtitle: 'Midnight Forest & Aurora Glow',
+    gradientClass: 'from-[#063626] via-[#041711] to-[#020806]',
+    glowColor: 'rgba(16,185,129,0.24)',
+    curtainColor: '#0b523b',
+  },
+  {
+    id: 'Galaxy',
+    name: 'Galaxy Cosmic',
+    subtitle: 'Deep Nebula & Violet Starlight',
+    gradientClass: 'from-[#26074a] via-[#100324] to-[#04010c]',
+    glowColor: 'rgba(168,85,247,0.30)',
+    curtainColor: '#4c1d95',
+  },
+];
+
+// Curated built-in audio synth presets for Party Room Music Player (no third-party YouTube URLs)
+export const CURATED_ROOM_TRACKS: {
+  id: string;
+  title: string;
+  artist: string;
+  bpm: number;
+  freqSequence: number[];
+}[] = [
+  {
+    id: 'track-royal-lounge',
+    title: 'Royal Velvet Lounge',
+    artist: 'VidMate Audio Studio',
+    bpm: 92,
+    freqSequence: [261.63, 329.63, 392.0, 493.88],
+  },
+  {
+    id: 'track-midnight-pulse',
+    title: 'Midnight Neon Pulse',
+    artist: 'VidMate Audio Studio',
+    bpm: 118,
+    freqSequence: [220.0, 261.63, 329.63, 440.0],
+  },
+  {
+    id: 'track-golden-acoustic',
+    title: 'Golden Hour Chill',
+    artist: 'VidMate Audio Studio',
+    bpm: 84,
+    freqSequence: [293.66, 369.99, 440.0, 587.33],
+  },
+  {
+    id: 'track-galaxy-ambient',
+    title: 'Galaxy Starlight',
+    artist: 'VidMate Audio Studio',
+    bpm: 76,
+    freqSequence: [196.0, 246.94, 293.66, 392.0],
+  },
+];
+
+export const EMPTY_USER_PROFILE: UserProfile = {
+  name: 'VidMate User',
+  handle: '@vidmate_user',
+  id: '',
+  bio: '',
+  avatar: DEFAULT_AVATAR_SVG,
   coverId: 'royal-red-gold',
-  countryCode: 'PK',
-  countryName: 'Pakistan',
-  countryFlag: '🇵🇰',
+  countryCode: 'US',
+  countryName: 'Global',
+  countryFlag: '🌐',
   online: true,
-  gender: 'Female',
-  birthday: 'Aug 14',
-  city: 'Lahore',
-  videosCount: 256,
-  followersDisplay: '1.2M',
-  followersCount: 1200000,
-  followingCount: 86,
-  likesDisplay: '4.8M',
-  visitorsCount: 18420,
-  profilePoints: 2450,
-  wealthLevel: 42,
-  charmLevel: 58,
-  vipLevel: 3,
-  level: 100,
-  equippedFrame: 'Crimson Phoenix',
-  verified: true,
+  gender: 'Not set',
+  birthday: 'Not set',
+  city: '',
+  videosCount: 0,
+  followersDisplay: '0',
+  followersCount: 0,
+  followingCount: 0,
+  likesDisplay: '0',
+  visitorsCount: 0,
+  profilePoints: 0,
+  wealthLevel: 0,
+  charmLevel: 0,
+  vipLevel: 0,
+  level: 0,
+  equippedFrame: '',
+  verified: false,
   followingMe: false,
-  badges: [
-    'VIP 3',
-    'Lv.100',
-    'Top Gifter',
-    'Top 1 Rank',
-    'Royal Family',
-    'Official Agency',
-    'Verified Host',
-  ],
+  badges: [],
+  giftCollection: [],
 };
 
-export const INITIAL_VIDEOS: VideoPost[] = [
-  {
-    id: 'v1',
-    handle: '@Ayesha Khan',
-    displayName: 'Ayesha Khan',
-    verified: true,
-    avatar: PORTRAITS.ayesha,
-    poster: PORTRAITS.ayesha,
-    posterCropClass: 'scale-[1.24] object-[50%_38%]',
-    caption: 'Good Vibes Only ❤️',
-    hashtags: '#VidMateLive #Trending',
-    likes: 125400,
-    likesDisplay: '125.4K',
-    commentsDisplay: '3.2K',
-    sharesDisplay: '1.1K',
-    viewsDisplay: '842K',
-    category: 'For You',
-    soundName: 'Original Sound — Ayesha Khan',
-    likedByMe: false,
-    savedByMe: true,
-    watchedByMe: true,
-  },
-  {
-    id: 'v2',
-    handle: '@Sania Khan',
-    displayName: 'Sania Khan ♡',
-    verified: true,
-    avatar: PORTRAITS.sania,
-    poster: PORTRAITS.sania,
-    caption: 'Late night acoustic session before PK Battle 🔥',
-    hashtags: '#LiveSession #VidMateLive',
-    likes: 98200,
-    likesDisplay: '98.2K',
-    commentsDisplay: '2.4K',
-    sharesDisplay: '890',
-    viewsDisplay: '610K',
-    category: 'Following',
-    soundName: 'Midnight Velvet — Sania Live',
-    likedByMe: true,
-    savedByMe: true,
-    watchedByMe: true,
-  },
-  {
-    id: 'v3',
-    handle: '@Ali_Raj',
-    displayName: 'Ali Raj',
-    verified: true,
-    avatar: PORTRAITS.ali,
-    poster: PORTRAITS.ali,
-    caption: 'Studio setup upgraded for 4K Live Gaming 🎮',
-    hashtags: '#GamingRoom #Trending',
-    likes: 64100,
-    likesDisplay: '64.1K',
-    commentsDisplay: '1.9K',
-    sharesDisplay: '540',
-    viewsDisplay: '412K',
-    category: 'Trending',
-    soundName: 'Neon Pulse — Ali_Raj',
-    likedByMe: false,
-    savedByMe: false,
-    watchedByMe: true,
-  },
-  {
-    id: 'v4',
-    handle: '@Mehak',
-    displayName: 'Mehak 💕',
-    verified: false,
-    avatar: PORTRAITS.mehak,
-    poster: PORTRAITS.mehak,
-    caption: 'Golden hour portraits & BTS lighting ✨',
-    hashtags: '#Creators #VidMateLive',
-    likes: 43800,
-    likesDisplay: '43.8K',
-    commentsDisplay: '980',
-    sharesDisplay: '320',
-    viewsDisplay: '295K',
-    category: 'For You',
-    soundName: 'Golden Hour — Mehak',
-    likedByMe: false,
-    savedByMe: false,
-    watchedByMe: false,
-  },
-];
+// Backwards-compatible alias initialized cleanly to zero stats (zero fake user records)
+export const INITIAL_USER: UserProfile = EMPTY_USER_PROFILE;
 
-export const LIVE_STREAMS: LiveStreamItem[] = [
-  {
-    id: 'l1',
-    hostName: 'Sania Khan',
-    hostId: '7965432',
-    avatar: PORTRAITS.sania,
-    thumbnail: PORTRAITS.sania,
-    viewers: '12.8K',
-    category: 'PK',
-    title: 'Royal PK Showdown — Team Sania',
-    isPk: false,
-    level: 100,
-    vipLevel: 5,
-  },
-  {
-    id: 'l2',
-    hostName: 'Ali_Raj',
-    hostId: '4491021',
-    avatar: PORTRAITS.ali,
-    thumbnail: PORTRAITS.ali,
-    viewers: '8.7K',
-    category: 'Popular',
-    title: 'Midnight Beats & Q&A Hangout',
-    level: 78,
-    vipLevel: 4,
-  },
-  {
-    id: 'l3',
-    hostName: 'Mehak 💕',
-    hostId: '5512890',
-    avatar: PORTRAITS.mehak,
-    thumbnail: PORTRAITS.mehak,
-    viewers: '6.1K',
-    category: 'Audio',
-    title: 'Coffee, Poetry & Acoustic Vibes',
-    level: 64,
-    vipLevel: 3,
-  },
-  {
-    id: 'l4',
-    hostName: 'Zain',
-    hostId: '3094812',
-    avatar: PORTRAITS.zain,
-    thumbnail: PORTRAITS.zain,
-    viewers: '8.8K',
-    category: 'Battle',
-    title: 'Pro Creator Talk & PK Battle',
-    isPk: true,
-    level: 82,
-    vipLevel: 4,
-  },
-];
+// Zero fake/demo records across Feeds, Live, Rooms, Inbox, Calls, Notifications, and Transactions
+export const INITIAL_VIDEOS: VideoPost[] = [];
+export const LIVE_STREAMS: LiveStreamItem[] = [];
+export const ROOMS_DATA: RoomItem[] = [];
+export const INITIAL_ROOM_MEMBERS: RoomMember[] = [];
+export const INITIAL_ROOM_SEATS: RoomSeat[] = [];
+export const INITIAL_ROOM_MESSAGES: RoomMessage[] = [];
+export const INITIAL_THREADS: InboxThread[] = [];
+export const INITIAL_CALL_HISTORY: CallRecord[] = [];
+export const INITIAL_NOTIFICATIONS: NotificationItem[] = [];
+export const INITIAL_TRANSACTIONS: WalletTransaction[] = [];
 
-export const ROOMS_DATA: RoomItem[] = [
-  {
-    id: 'r1',
-    roomCode: '768943',
-    title: '💜 Friends Party Room 💜',
-    members: 245,
-    category: 'Party',
-    roomType: 'Party Room',
-    emblem: 'mic',
-    hostName: 'Sania Khan',
-    hostAvatar: PORTRAITS.sania,
-    hostLevel: 100,
-    topic: 'Open Mic, Party & Music Queue',
-    announcement: 'Welcome to Royal Party! Respect everyone & drop roses for mic queue 💜',
-    privacy: 'Public',
-    entryApproval: false,
-    chatEnabled: true,
-    giftsEnabled: true,
-    seatRequestsEnabled: true,
-  },
-  {
-    id: 'r2',
-    roomCode: '542190',
-    title: 'Music Party Room 🎵',
-    members: 128,
-    category: 'Popular',
-    roomType: 'Music Room',
-    emblem: 'heart',
-    hostName: 'Mehak 💕',
-    hostAvatar: PORTRAITS.mehak,
-    hostLevel: 72,
-    topic: 'Acoustic Nights & DJ Mixes',
-    announcement: 'Request your favorite track in live chat!',
-    privacy: 'Public',
-    entryApproval: false,
-    chatEnabled: true,
-    giftsEnabled: true,
-    seatRequestsEnabled: true,
-  },
-  {
-    id: 'r3',
-    roomCode: '883120',
-    title: 'Urdu Shayari Room 🎤',
-    members: 246,
-    category: 'Chat',
-    roomType: 'Audio Room',
-    emblem: 'quill',
-    hostName: 'Zain',
-    hostAvatar: PORTRAITS.zain,
-    hostLevel: 85,
-    topic: 'Classic Poetry & Ghazals',
-    announcement: 'Mute mics while poets recite. Raise hand to join stage.',
-    privacy: 'Public',
-    entryApproval: false,
-    chatEnabled: true,
-    giftsEnabled: true,
-    seatRequestsEnabled: true,
-  },
-  {
-    id: 'r4',
-    roomCode: '991244',
-    title: 'Gaming Squad PK 🎮',
-    members: 71,
-    category: 'PK',
-    roomType: 'Video Room',
-    emblem: 'gaming',
-    hostName: 'Ali_Raj',
-    hostAvatar: PORTRAITS.ali,
-    hostLevel: 90,
-    topic: 'Squad Up & Live Room PK',
-    announcement: 'VIP Lv.30+ seats unlocked for tournament finalists!',
-    privacy: 'Private',
-    entryApproval: true,
-    chatEnabled: true,
-    giftsEnabled: true,
-    seatRequestsEnabled: true,
-  },
-];
-
-export const INITIAL_ROOM_MEMBERS: RoomMember[] = [
-  { id: 'rm1', name: 'Sania Khan', avatar: PORTRAITS.sania, level: 100, vipLevel: 5, role: 'host', muted: false, seatNumber: 1 },
-  { id: 'rm2', name: 'Ali_Raj', avatar: PORTRAITS.ali, level: 88, vipLevel: 4, role: 'co-host', muted: false, seatNumber: 2 },
-  { id: 'rm3', name: 'Mehak', avatar: PORTRAITS.mehak, level: 76, vipLevel: 3, role: 'admin', muted: false, seatNumber: 3 },
-  { id: 'rm4', name: 'Zain', avatar: PORTRAITS.zain, level: 65, vipLevel: 3, role: 'moderator', muted: true, seatNumber: 4 },
-  { id: 'rm5', name: 'Ayesha', avatar: PORTRAITS.ayesha, level: 54, vipLevel: 2, role: 'guest', muted: true, seatNumber: 5 },
-  { id: 'rm6', name: 'Arslan', avatar: PORTRAITS.zain, level: 40, vipLevel: 2, role: 'guest', muted: true, seatNumber: 6 },
-  { id: 'rm7', name: 'Rimsha', avatar: PORTRAITS.opponent, level: 34, vipLevel: 1, role: 'guest', muted: true, seatNumber: 7 },
-  { id: 'rm8', name: 'Guest_7865', avatar: PORTRAITS.ayesha, level: 18, vipLevel: 0, role: 'guest', muted: false },
-];
-
-export const INITIAL_ROOM_SEATS: RoomSeat[] = [
-  { seatNumber: 1, roleLabel: 'Host', occupantId: 'rm1', occupantName: 'Sania Khan', occupantAvatar: PORTRAITS.sania, occupantLevel: 100, vipLevel: 5, muted: false, micLocked: false, speakingPermitted: true, locked: false, minLevel: 1, vipOnly: false },
-  { seatNumber: 2, roleLabel: 'Co-Host', occupantId: 'rm2', occupantName: 'Ali_Raj', occupantAvatar: PORTRAITS.ali, occupantLevel: 88, vipLevel: 4, muted: false, micLocked: false, speakingPermitted: true, locked: false, minLevel: 1, vipOnly: false },
-  { seatNumber: 3, roleLabel: 'Admin', occupantId: 'rm3', occupantName: 'Mehak', occupantAvatar: PORTRAITS.mehak, occupantLevel: 76, vipLevel: 3, muted: false, micLocked: false, speakingPermitted: true, locked: false, minLevel: 1, vipOnly: false },
-  { seatNumber: 4, occupantId: 'rm4', occupantName: 'Zain', occupantAvatar: PORTRAITS.zain, occupantLevel: 65, vipLevel: 3, muted: true, micLocked: false, speakingPermitted: true, locked: false, minLevel: 1, vipOnly: false },
-  { seatNumber: 5, occupantId: 'rm5', occupantName: 'Ayesha', occupantAvatar: PORTRAITS.ayesha, occupantLevel: 54, vipLevel: 2, muted: true, micLocked: false, speakingPermitted: true, locked: false, minLevel: 1, vipOnly: false },
-  { seatNumber: 6, occupantId: 'rm6', occupantName: 'Arslan', occupantAvatar: PORTRAITS.zain, occupantLevel: 40, vipLevel: 2, muted: true, micLocked: false, speakingPermitted: true, locked: false, minLevel: 1, vipOnly: false },
-  { seatNumber: 7, occupantId: 'rm7', occupantName: 'Rimsha', occupantAvatar: PORTRAITS.opponent, occupantLevel: 34, vipLevel: 1, muted: true, micLocked: false, speakingPermitted: true, locked: false, minLevel: 1, vipOnly: false },
-  { seatNumber: 8, muted: false, micLocked: false, speakingPermitted: true, locked: true, minLevel: 10, vipOnly: false },
-  { seatNumber: 9, muted: false, micLocked: false, speakingPermitted: true, locked: true, minLevel: 30, vipOnly: false },
-  { seatNumber: 10, muted: false, micLocked: false, speakingPermitted: true, locked: true, minLevel: 50, vipOnly: true },
-  { seatNumber: 11, muted: false, micLocked: false, speakingPermitted: true, locked: false, minLevel: 1, vipOnly: false },
-];
-
-export const INITIAL_ROOM_MESSAGES: RoomMessage[] = [
-  { id: 'rms1', user: 'Ali_Raj', badge: '👑', text: 'Welcome Everyone 💜', type: 'chat' },
-  { id: 'rms2', user: 'Mehak', badge: '💜', text: 'Amazing Room 🎵', type: 'chat' },
-  { id: 'rms3', user: 'Zain', badge: '🔥', text: 'Play Next Song 🎶', type: 'chat' },
-  { id: 'rms4', user: 'Ayesha', badge: '💖', text: 'So Nice Vibes 😍', type: 'chat' },
-  { id: 'rms5', user: 'Guest_7865', text: 'Guest_7865 joined the room', type: 'system' },
-];
+export function createDefaultRoomSeats(host: {
+  id: string;
+  name: string;
+  avatar: string;
+  level: number;
+  vipLevel: number;
+}): RoomSeat[] {
+  const seats: RoomSeat[] = [
+    {
+      seatNumber: 1,
+      roleLabel: 'Host',
+      occupantId: host.id,
+      occupantName: host.name,
+      occupantAvatar: host.avatar || DEFAULT_AVATAR_SVG,
+      occupantLevel: host.level,
+      vipLevel: host.vipLevel,
+      muted: false,
+      micLocked: false,
+      speakingPermitted: true,
+      locked: false,
+      minLevel: 0,
+      vipOnly: false,
+    },
+  ];
+  for (let i = 2; i <= 11; i++) {
+    seats.push({
+      seatNumber: i,
+      muted: false,
+      micLocked: false,
+      speakingPermitted: true,
+      locked: false,
+      minLevel: 0,
+      vipOnly: false,
+    });
+  }
+  return seats;
+}
 
 export const STORE_GIFTS: GiftItem[] = [
   {
@@ -434,193 +314,4 @@ export const COIN_PACKAGES: CoinPackage[] = [
   { id: 'cp2', coins: 520, label: '520 Coins', price: '$4.99', bonus: '+20 Bonus' },
   { id: 'cp3', coins: 1100, label: '1,100 Coins', price: '$9.99', bonus: '+100 Bonus' },
   { id: 'cp4', coins: 5600, label: '5,600 Coins', price: '$49.99', bonus: '+600 VIP Bonus' },
-];
-
-export const INITIAL_PK_CHAT: ChatMessage[] = [
-  { id: 'm1', user: 'Ali Khan', text: 'Nice Battle! 🔥', badge: 'VIP' },
-  { id: 'm2', user: 'Mehak ❤️', text: 'Sania is Queen 👑' },
-  { id: 'm3', user: 'Zain', text: 'Amazing Live!', badge: 'LV 18' },
-  { id: 'm4', user: 'Arslan', text: 'Sent Rose 🌹 x10', isGift: true, giftCombo: 10 },
-];
-
-export const INITIAL_THREADS: InboxThread[] = [
-  {
-    id: 't1',
-    name: 'Ayesha Khan',
-    handle: '@Ayesha Khan',
-    avatar: PORTRAITS.ayesha,
-    lastMessage: 'Ready for tonight’s duo PK battle? 🔥',
-    time: '2m',
-    unread: 2,
-    online: true,
-    verified: true,
-    messages: [
-      { id: 'tm1', fromMe: false, text: 'Hey Sania! Loved your last live stream ❤️', time: '9:14 PM', kind: 'text' },
-      { id: 'tm2', fromMe: true, text: 'Thank you Ayesha!! Your reel hit 125K already!', time: '9:16 PM', kind: 'text' },
-      { id: 'tm3', fromMe: false, text: 'Ready for tonight’s duo PK battle? 🔥', time: '9:18 PM', kind: 'text' },
-    ],
-  },
-  {
-    id: 't2',
-    name: 'Ali_Raj',
-    handle: '@Ali_Raj',
-    avatar: PORTRAITS.ali,
-    lastMessage: 'Sent you a Sports Car invite for Gaming Room',
-    time: '18m',
-    unread: 1,
-    online: true,
-    verified: true,
-    messages: [
-      { id: 'tm4', fromMe: false, text: 'Joining Friends Party Room in 10 mins!', time: '8:55 PM', kind: 'text' },
-      { id: 'tm5', fromMe: false, text: 'Sent you a Sports Car invite for Gaming Room', time: '9:02 PM', kind: 'text' },
-    ],
-  },
-  {
-    id: 't3',
-    name: 'Mehak 💕',
-    handle: '@Mehak',
-    avatar: PORTRAITS.mehak,
-    lastMessage: 'Voice note (0:14)',
-    time: '1h',
-    unread: 0,
-    online: false,
-    messages: [
-      { id: 'tm6', fromMe: false, text: 'See you in Friends Club 💜', time: '8:10 PM', kind: 'text' },
-      { id: 'tm6b', fromMe: false, text: 'Voice message', time: '8:11 PM', kind: 'voice', durationSec: 14 },
-    ],
-  },
-  {
-    id: 't4',
-    name: 'Zain',
-    handle: '@Zain',
-    avatar: PORTRAITS.zain,
-    lastMessage: 'Message request: Let’s collab on Shayari Live!',
-    time: '3h',
-    unread: 1,
-    online: true,
-    isRequest: true,
-    messages: [
-      { id: 'tm7', fromMe: false, text: 'Hi Sania! Let’s collab on Urdu Shayari Room tonight?', time: '6:30 PM', kind: 'text' },
-    ],
-  },
-];
-
-export const INITIAL_CALL_HISTORY: CallRecord[] = [
-  { id: 'ch1', name: 'Ayesha Khan', avatar: PORTRAITS.ayesha, type: 'audio', direction: 'incoming', duration: '04:22', time: 'Today, 8:15 PM', pointsDeducted: 50 },
-  { id: 'ch2', name: 'Ali_Raj', avatar: PORTRAITS.ali, type: 'video', direction: 'missed', duration: 'Missed', time: 'Today, 6:40 PM' },
-  { id: 'ch3', name: 'Mehak 💕', avatar: PORTRAITS.mehak, type: 'audio', direction: 'missed', duration: 'Missed', time: 'Yesterday' },
-  { id: 'ch4', name: 'Zara Star', avatar: PORTRAITS.opponent, type: 'video', direction: 'outgoing', duration: '09:10', time: 'Dec 8' },
-];
-
-export const INITIAL_NOTIFICATIONS: NotificationItem[] = [
-  {
-    id: 'n1',
-    type: 'gift',
-    actor: 'Arslan',
-    avatar: PORTRAITS.zain,
-    text: 'sent you Rose x10 during Live Stream',
-    senderMeta: 'Sender ID: 882104 · Lv.40 · +100 Coins',
-    time: '2m ago',
-    unread: true,
-    actionLabel: 'Thank',
-  },
-  {
-    id: 'n2',
-    type: 'live',
-    actor: 'Ayesha Khan',
-    avatar: PORTRAITS.ayesha,
-    text: 'invited you to join Live Video Guest Seat',
-    time: '12m ago',
-    unread: true,
-    actionLabel: 'Join Live',
-  },
-  {
-    id: 'n3',
-    type: 'room',
-    actor: 'Ali_Raj',
-    avatar: PORTRAITS.ali,
-    text: 'invited you to Friends Party Room (ID: 768943)',
-    time: '24m ago',
-    unread: true,
-    actionLabel: 'Enter Room',
-  },
-  {
-    id: 'n4',
-    type: 'friend',
-    actor: 'Zara Star',
-    avatar: PORTRAITS.opponent,
-    text: 'sent you a friend request',
-    time: '35m ago',
-    unread: false,
-    actionLabel: 'Accept',
-  },
-  {
-    id: 'n5',
-    type: 'follow',
-    actor: 'Ali_Raj',
-    avatar: PORTRAITS.ali,
-    text: 'started following you',
-    time: '45m ago',
-    unread: false,
-    actionLabel: 'Follow Back',
-  },
-  {
-    id: 'n6',
-    type: 'like',
-    actor: 'Mehak 💕',
-    avatar: PORTRAITS.mehak,
-    text: 'and 1,240 others liked your video',
-    time: '2h ago',
-    unread: false,
-  },
-  {
-    id: 'n7',
-    type: 'comment',
-    actor: 'Zain',
-    avatar: PORTRAITS.zain,
-    text: 'commented: "Queen of VidMate LIVE 👑"',
-    time: '3h ago',
-    unread: false,
-  },
-  {
-    id: 'n8',
-    type: 'level',
-    actor: 'Level Upgrade',
-    text: 'Congratulations! You reached Host Level 100!',
-    time: '5h ago',
-    unread: false,
-  },
-  {
-    id: 'n9',
-    type: 'ranking',
-    actor: 'Live Ranking',
-    text: 'You climbed to Top 1 in Daily Creator Rankings 🏆',
-    time: '6h ago',
-    unread: false,
-  },
-  {
-    id: 'n10',
-    type: 'vip',
-    actor: 'VidMate VIP',
-    text: 'VIP Level 3 Crimson Phoenix badge activated!',
-    time: '1d ago',
-    unread: false,
-    actionLabel: 'View VIP',
-  },
-  {
-    id: 'n11',
-    type: 'system',
-    actor: 'VidMate System',
-    text: '5 new luxury profile covers unlocked in your Profile Studio.',
-    time: '2d ago',
-    unread: false,
-  },
-];
-
-export const INITIAL_TRANSACTIONS: WalletTransaction[] = [
-  { id: 'tx1', title: 'Top Up — 1,100 Coins', amount: 1100, type: 'topup', time: 'Today, 8:40 PM' },
-  { id: 'tx2', title: 'PK Battle Gift Bonus', amount: 640, type: 'earn', time: 'Today, 7:15 PM' },
-  { id: 'tx3', title: 'Audio Call Fee (Ayesha Khan)', amount: -50, type: 'call', time: 'Today, 8:15 PM' },
-  { id: 'tx4', title: 'Sent Crystal Heart to Ayesha', amount: -1299, type: 'gift', time: 'Yesterday' },
-  { id: 'tx5', title: 'Creator Live Payout', amount: 4200, type: 'earn', time: 'Dec 8' },
 ];

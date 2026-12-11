@@ -35,6 +35,13 @@ import {
   CrownIcon,
   GiftArtwork,
 } from '../components/VidMateBrand';
+import {
+  logoutFirebase,
+  sendVerificationEmailFirebase,
+  auth,
+} from '../services/firebaseClient';
+import { updatePrivacySettingsInFirestore } from '../services/firebaseDataService';
+
 
 interface StoreProps {
   coins: number;
@@ -545,7 +552,7 @@ export const VipScreen: React.FC<{
       level: 3,
       title: 'VIP 3 · Crimson Phoenix',
       cost: 7500,
-      perks: ['Phoenix Wings Cover', 'Royal Crown Badge', 'PK Score Boost +5%'],
+      perks: ['Phoenix Wings Cover', 'Royal Crown Badge', 'Room Entry Spotlight +5%'],
     },
     {
       level: 4,
@@ -677,6 +684,7 @@ export const SettingsScreen: React.FC<{
   onLogout: () => void;
 }> = ({ onNavigate, onLogout }) => {
   const [activeItem, setActiveItem] = useState<string | null>(null);
+  const [statusToast, setStatusToast] = useState<string | null>(null);
   const [toggles, setToggles] = useState<Record<string, boolean>>({
     twoFactor: true,
     privateAccount: false,
@@ -685,6 +693,8 @@ export const SettingsScreen: React.FC<{
     beautyFilter: true,
     readReceipts: true,
     autoPlay: true,
+    allowMessages: true,
+    showOnline: true,
   });
 
   const menuItems = [
@@ -698,8 +708,42 @@ export const SettingsScreen: React.FC<{
     { id: 'about', label: 'About VidMate', icon: Info },
   ];
 
-  const toggleKey = (key: string) =>
-    setToggles((prev) => ({ ...prev, [key]: !prev[key] }));
+  const notify = (msg: string) => {
+    setStatusToast(msg);
+    setTimeout(() => setStatusToast(null), 2000);
+  };
+
+  const toggleKey = (key: string) => {
+    setToggles((prev) => {
+      const next = { ...prev, [key]: !prev[key] };
+      if (key === 'privateAccount' || key === 'allowMessages' || key === 'showOnline') {
+        void updatePrivacySettingsInFirestore({
+          privacyPrivateAccount: next.privateAccount,
+          privacyAllowMessages: next.allowMessages,
+          privacyShowOnline: next.showOnline,
+        }).catch(() => {});
+      }
+      return next;
+    });
+  };
+
+  const handleSignOut = async () => {
+    try {
+      await logoutFirebase();
+    } catch {
+      // ignore if preview local session
+    }
+    onLogout();
+  };
+
+  const handleResendVerification = async () => {
+    try {
+      const sent = await sendVerificationEmailFirebase();
+      notify(sent ? 'Verification email sent!' : 'Sign in with email first to verify');
+    } catch {
+      notify('Unable to send verification email right now');
+    }
+  };
 
   return (
     <div className="relative flex-1 flex flex-col bg-[#060204] overflow-hidden">
@@ -746,7 +790,7 @@ export const SettingsScreen: React.FC<{
 
         <button
           type="button"
-          onClick={onLogout}
+          onClick={() => void handleSignOut()}
           className="w-full mt-2 h-11 rounded-2xl vm-gloss-dark-btn border-[#ff3a4a]/60 text-xs font-bold text-[#FF4657] flex items-center justify-center gap-2 hover:brightness-115"
         >
           <LogOut className="w-4 h-4" />
@@ -769,13 +813,43 @@ export const SettingsScreen: React.FC<{
               </button>
             </div>
 
+            {activeItem === 'Account & Security' && (
+              <div className="vm-card rounded-2xl p-3 space-y-2">
+                <div className="text-xs text-zinc-300">
+                  Signed in as:{' '}
+                  <span className="font-bold text-white">
+                    {auth.currentUser?.email || auth.currentUser?.phoneNumber || 'Guest Session'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="text-zinc-400">
+                    Email Verified:{' '}
+                    <strong className={auth.currentUser?.emailVerified ? 'text-emerald-400' : 'text-amber-300'}>
+                      {auth.currentUser?.emailVerified ? 'Verified' : 'Pending / N/A'}
+                    </strong>
+                  </span>
+                  {auth.currentUser && !auth.currentUser.emailVerified && (
+                    <button
+                      type="button"
+                      onClick={() => void handleResendVerification()}
+                      className="px-2.5 py-1 rounded-full vm-gloss-gold text-[10px] font-bold"
+                    >
+                      Verify Email
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
             <div className="space-y-3">
               {[
                 { key: 'twoFactor', label: 'Two-Factor Verification' },
                 { key: 'hdStream', label: '1080p HD Live Streaming' },
                 { key: 'beautyFilter', label: 'Studio Beauty Enhancement' },
-                { key: 'pushAlerts', label: 'Gift & PK Battle Alerts' },
+                { key: 'pushAlerts', label: 'Gift & Room Live Alerts' },
                 { key: 'privateAccount', label: 'Private Profile Mode' },
+                { key: 'allowMessages', label: 'Allow Direct Messages' },
+                { key: 'showOnline', label: 'Show Online Presence' },
               ].map((opt) => (
                 <div
                   key={opt.key}
@@ -807,6 +881,12 @@ export const SettingsScreen: React.FC<{
               Done
             </button>
           </div>
+        </div>
+      )}
+
+      {statusToast && (
+        <div className="absolute top-14 left-1/2 -translate-x-1/2 z-50 px-4 py-1.5 rounded-full vm-gloss-gold text-xs font-extrabold shadow-lg whitespace-nowrap">
+          {statusToast}
         </div>
       )}
     </div>

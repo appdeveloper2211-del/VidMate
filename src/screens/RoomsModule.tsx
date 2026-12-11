@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   Search,
   Plus,
@@ -7,21 +7,43 @@ import {
   Lock,
   Globe,
   Crown,
-  ChevronRight,
   DoorOpen,
   X,
+  RefreshCw,
+  Gamepad2,
 } from 'lucide-react';
-import { GiftItem, RoomCategoryType, RoomItem, ScreenId, UserProfile } from '../types';
-import { PORTRAITS, ROOMS_DATA } from '../data/mockData';
-import { RoomEmblemIcon, VerifiedBadge } from '../components/VidMateBrand';
+import {
+  GiftItem,
+  RoomBackgroundTheme,
+  RoomCategoryType,
+  RoomItem,
+  RoomRole,
+  ScreenId,
+  UserProfile,
+} from '../types';
+import { DEFAULT_AVATAR_SVG, ROOM_BACKGROUNDS } from '../data/mockData';
+import { VerifiedBadge } from '../components/VidMateBrand';
 import { RoomInteriorView } from './RoomInteriorModal';
-import { createBackendSession, createServerRoom } from '../services/permissionsApi';
+import {
+  createBackendSession,
+  createServerRoom,
+  fetchActiveRoomsApi,
+  ServerRoom,
+} from '../services/permissionsApi';
+import { agoraService } from '../services/agoraService';
+import { createRoomFirestore } from '../services/firebaseDataService';
 
 interface RoomsModuleProps {
   user: UserProfile;
   coins: number;
+  externalActiveRoom?: { room: RoomItem; role: RoomRole } | null;
+  onClearExternalRoom?: () => void;
+  onClearMinimizedSession?: () => void;
+  onMinimizeRoom?: (room: RoomItem, role: RoomRole) => void;
   onSpendCoins: (gift: GiftItem, count?: number) => boolean;
   onNavigate: (screen: ScreenId) => void;
+  onViewProfile?: (userId: string) => void;
+  onImmersiveChange?: (immersive: boolean) => void;
 }
 
 const ROOM_FILTERS = [
@@ -31,140 +53,225 @@ const ROOM_FILTERS = [
   'Music',
   'Chat',
   'Gaming',
-  'PK',
   'Public',
   'Private',
   'Friends',
 ] as const;
 
-const EXTRA_ROOMS: RoomItem[] = [
-  {
-    id: 'r5',
-    roomCode: '619204',
-    title: 'VIP Friends Lounge 💜',
-    members: 64,
-    category: 'Chat',
-    roomType: 'Private Room',
-    emblem: 'heart',
-    hostName: 'Ayesha Khan',
-    hostAvatar: PORTRAITS.ayesha,
-    hostLevel: 94,
-    topic: 'Close Friends Voice Hangout',
-    announcement: 'Friends Only room — drop a heart on entry!',
-    privacy: 'Friends Only',
-    entryApproval: true,
-    chatEnabled: true,
-    giftsEnabled: true,
-    seatRequestsEnabled: true,
-  },
-  {
-    id: 'r6',
-    roomCode: '305812',
-    title: 'Midnight Chat & Chill ✨',
-    members: 112,
-    category: 'Chat',
-    roomType: 'Public Room',
-    emblem: 'mic',
-    hostName: 'Zain',
-    hostAvatar: PORTRAITS.zain,
-    hostLevel: 78,
-    topic: 'Open Topic Voice Chat',
-    announcement: 'Everyone is welcome to join open mic seats.',
-    privacy: 'Public',
-    entryApproval: false,
-    chatEnabled: true,
-    giftsEnabled: true,
-    seatRequestsEnabled: true,
-  },
-];
+function mapServerRoomToItem(r: ServerRoom): RoomItem {
+  return {
+    id: r.id,
+    roomCode: r.roomCode,
+    title: r.title,
+    members: r.membersCount,
+    category: r.category,
+    roomType: (r.roomType as RoomCategoryType) || 'Party Room',
+    emblem: r.roomType.includes('Music')
+      ? 'mic'
+      : r.roomType.includes('Gaming')
+      ? 'gaming'
+      : r.roomType.includes('Party')
+      ? 'heart'
+      : 'quill',
+    hostId: r.hostId,
+    hostName: r.hostName,
+    hostAvatar: r.hostAvatar || DEFAULT_AVATAR_SVG,
+    hostLevel: r.hostLevel,
+    vipLevel: r.vipLevel,
+    topic: r.topic,
+    announcement: r.announcement,
+    privacy: r.privacy,
+    entryApproval: r.privacy !== 'Public',
+    chatEnabled: r.chatEnabled,
+    giftsEnabled: r.giftsEnabled,
+    seatRequestsEnabled: r.seatRequestsEnabled,
+    backgroundTheme: r.backgroundTheme,
+    backgroundUrl: r.backgroundUrl || undefined,
+    ludoEnabled: r.ludoEnabled,
+  };
+}
 
 export const RoomsModuleScreen: React.FC<RoomsModuleProps> = ({
   user,
   coins,
+  externalActiveRoom,
+  onClearExternalRoom,
+  onClearMinimizedSession,
+  onMinimizeRoom,
   onSpendCoins,
   onNavigate,
+  onViewProfile,
+  onImmersiveChange,
 }) => {
-  const [rooms, setRooms] = useState<RoomItem[]>([...ROOMS_DATA, ...EXTRA_ROOMS]);
+  const [rooms, setRooms] = useState<RoomItem[]>([]);
+  const [loadingRooms, setLoadingRooms] = useState(true);
   const [activeFilter, setActiveFilter] = useState<(typeof ROOM_FILTERS)[number]>('All');
   const [searchQuery, setSearchQuery] = useState('');
-  const [activeRoom, setActiveRoom] = useState<RoomItem | null>(null);
+  const [activeRoom, setActiveRoom] = useState<RoomItem | null>(
+    externalActiveRoom?.room || null
+  );
+  const [activeRoomRole, setActiveRoomRole] = useState<RoomRole>(
+    externalActiveRoom?.role || 'viewer'
+  );
+  const [restoredFromMinimize, setRestoredFromMinimize] = useState(
+    Boolean(externalActiveRoom)
+  );
 
-  // Create Room & Join by ID modals
+  // Sync restored minimized session
+  useEffect(() => {
+    if (externalActiveRoom) {
+      setActiveRoom(externalActiveRoom.room);
+      setActiveRoomRole(externalActiveRoom.role);
+      setRestoredFromMinimize(true);
+      onClearExternalRoom?.();
+    }
+  }, [externalActiveRoom, onClearExternalRoom]);
+
+  const loadRooms = useCallback(async () => {
+    setLoadingRooms(true);
+    const serverList = await fetchActiveRoomsApi();
+    setRooms(serverList.map(mapServerRoomToItem));
+    setLoadingRooms(false);
+  }, []);
+
+  useEffect(() => {
+    void loadRooms();
+  }, [loadRooms]);
+
+  useEffect(() => {
+    onImmersiveChange?.(Boolean(activeRoom));
+    return () => onImmersiveChange?.(false);
+  }, [activeRoom, onImmersiveChange]);
+
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [showJoinById, setShowJoinById] = useState(false);
   const [joinCode, setJoinCode] = useState('');
-  const [newRoomTitle, setNewRoomTitle] = useState('Royal Party Room 💜');
+  const [newRoomTitle, setNewRoomTitle] = useState('');
   const [newRoomType, setNewRoomType] = useState<RoomCategoryType>('Party Room');
   const [newRoomPrivacy, setNewRoomPrivacy] = useState<'Public' | 'Private' | 'Friends Only'>('Public');
-  const [newRoomTopic, setNewRoomTopic] = useState('Music, Chat & Fun');
+  const [newRoomTopic, setNewRoomTopic] = useState('');
+  const [newRoomBg, setNewRoomBg] = useState<RoomBackgroundTheme>('Royal');
   const [toast, setToast] = useState<string | null>(null);
 
   const notify = (msg: string) => {
     setToast(msg);
-    setTimeout(() => setToast(null), 1900);
+    setTimeout(() => setToast(null), 2000);
   };
 
   const handleOpenRoom = async (room: RoomItem) => {
-    const isHost = room.hostName.toLowerCase().includes(user.name.split(' ')[0].toLowerCase());
+    onClearMinimizedSession?.();
+    await agoraService.leaveVideoLive();
+    await agoraService.leaveAudioRoom();
+    const isHost = Boolean(
+      (room.hostId && room.hostId === user.id) ||
+        (user.uid && room.hostId === user.uid)
+    );
     await createBackendSession({
       userId: user.id,
       username: user.name,
-      role: isHost ? 'HOST' : 'GUEST',
+      avatar: user.avatar,
+      role: isHost ? 'HOST' : 'VIEWER',
       guestApproved: isHost,
     }).catch(() => {});
+    setRestoredFromMinimize(false);
+    setActiveRoomRole(isHost ? 'host' : 'viewer');
     setActiveRoom(room);
   };
 
   const handleCreateRoom = async (e: React.FormEvent) => {
     e.preventDefault();
-    const code = String(Math.floor(100000 + Math.random() * 900000));
-    const created: RoomItem = {
-      id: `r-${Date.now()}`,
-      roomCode: code,
-      title: newRoomTitle.trim() || 'My Royal Room',
-      members: 1,
-      category: newRoomType.includes('Music')
-        ? 'Popular'
-        : newRoomType.includes('Party')
-        ? 'Party'
-        : 'Chat',
-      roomType: newRoomType,
-      emblem: newRoomType.includes('Music')
-        ? 'mic'
-        : newRoomType.includes('Party')
-        ? 'heart'
-        : 'quill',
-      hostName: user.name,
-      hostAvatar: user.avatar,
-      hostLevel: user.level,
-      topic: newRoomTopic.trim() || 'Open Mic & Friends',
-      announcement: `Welcome to ${newRoomTitle.trim() || 'My Royal Room'}!`,
-      privacy: newRoomPrivacy,
-      entryApproval: newRoomPrivacy !== 'Public',
-      chatEnabled: true,
-      giftsEnabled: true,
-      seatRequestsEnabled: true,
-    };
+    const title = newRoomTitle.trim();
+    if (!title) {
+      notify('Enter a room title');
+      return;
+    }
+    onClearMinimizedSession?.();
+    await agoraService.leaveVideoLive();
+    await agoraService.leaveAudioRoom();
 
     await createBackendSession({
       userId: user.id,
       username: user.name,
+      avatar: user.avatar,
       role: 'HOST',
       guestApproved: true,
     }).catch(() => {});
 
+    const category: RoomItem['category'] = newRoomType.includes('Music')
+      ? 'Music'
+      : newRoomType.includes('Gaming')
+      ? 'Gaming'
+      : newRoomType.includes('Party')
+      ? 'Party'
+      : 'Chat';
+
     const serverRoom = await createServerRoom({
-      title: created.title,
-      roomType: created.roomType,
-      privacy: created.privacy,
+      title,
+      roomType: newRoomType,
+      category,
+      privacy: newRoomPrivacy,
+      topic: newRoomTopic.trim() || 'Open Mic & Party',
+      backgroundTheme: newRoomBg,
     }).catch(() => null);
 
-    const finalRoom = serverRoom
-      ? { ...created, id: serverRoom.id, roomCode: serverRoom.roomCode }
-      : created;
+    const code = serverRoom?.roomCode || String(Math.floor(100000 + Math.random() * 900000));
+    const finalRoom: RoomItem = serverRoom
+      ? mapServerRoomToItem(serverRoom)
+      : {
+          id: `r-${Date.now()}`,
+          roomCode: code,
+          title,
+          members: 1,
+          category,
+          roomType: newRoomType,
+          emblem: newRoomType.includes('Music')
+            ? 'mic'
+            : newRoomType.includes('Gaming')
+            ? 'gaming'
+            : newRoomType.includes('Party')
+            ? 'heart'
+            : 'quill',
+          hostId: user.id,
+          hostName: user.name,
+          hostAvatar: user.avatar || DEFAULT_AVATAR_SVG,
+          hostLevel: user.level,
+          vipLevel: user.vipLevel,
+          topic: newRoomTopic.trim() || 'Open Mic & Party',
+          announcement: `Welcome to ${title}!`,
+          privacy: newRoomPrivacy,
+          entryApproval: newRoomPrivacy !== 'Public',
+          chatEnabled: true,
+          giftsEnabled: true,
+          seatRequestsEnabled: true,
+          backgroundTheme: newRoomBg,
+          ludoEnabled: true,
+        };
+
+    void createRoomFirestore({
+      roomId: finalRoom.id,
+      roomCode: finalRoom.roomCode,
+      hostName: user.name,
+      channelName: `room_${finalRoom.roomCode}`,
+      title: finalRoom.title,
+      category: newRoomType.includes('Audio')
+        ? 'Audio'
+        : newRoomType.includes('Music')
+        ? 'Music'
+        : newRoomType.includes('Gaming')
+        ? 'Gaming'
+        : newRoomType.includes('Party')
+        ? 'Party'
+        : 'Chat',
+      privacy: finalRoom.privacy,
+      backgroundTheme: newRoomBg,
+    });
 
     setRooms((prev) => [finalRoom, ...prev]);
     setShowCreateModal(false);
+    setNewRoomTitle('');
+    setNewRoomTopic('');
+    setRestoredFromMinimize(false);
+    setActiveRoomRole('host');
     setActiveRoom(finalRoom);
   };
 
@@ -172,7 +279,7 @@ export const RoomsModuleScreen: React.FC<RoomsModuleProps> = ({
     e.preventDefault();
     const match = rooms.find((r) => r.roomCode === joinCode.trim());
     if (!match) {
-      notify('No room found with that ID');
+      notify('No active room found with that Room ID');
       return;
     }
     setShowJoinById(false);
@@ -184,10 +291,32 @@ export const RoomsModuleScreen: React.FC<RoomsModuleProps> = ({
     return (
       <RoomInteriorView
         room={activeRoom}
+        user={user}
+        initialRole={activeRoomRole}
+        isRestoredFromMinimize={restoredFromMinimize}
         coins={coins}
-        onExit={() => setActiveRoom(null)}
+        onMinimize={(updatedRoom, role) => {
+          onMinimizeRoom?.(updatedRoom, role);
+          setActiveRoom(null);
+        }}
+        onExit={(reason) => {
+          void agoraService.leaveAudioRoom();
+          if (reason === 'ended') {
+            setRooms((prev) => prev.filter((r) => r.id !== activeRoom.id));
+          } else {
+            void loadRooms();
+          }
+          setActiveRoom(null);
+        }}
+        onRoomUpdated={(updatedRoom) => {
+          setActiveRoom(updatedRoom);
+          setRooms((prev) =>
+            prev.map((r) => (r.id === updatedRoom.id ? updatedRoom : r))
+          );
+        }}
         onSpendCoins={(g) => onSpendCoins(g, 1)}
         onNavigate={onNavigate}
+        onViewProfile={onViewProfile}
       />
     );
   }
@@ -203,10 +332,9 @@ export const RoomsModuleScreen: React.FC<RoomsModuleProps> = ({
     if (activeFilter === 'All') return true;
     if (activeFilter === 'Audio') return r.roomType === 'Audio Room';
     if (activeFilter === 'Party') return r.roomType === 'Party Room' || r.category === 'Party';
-    if (activeFilter === 'Music') return r.roomType === 'Music Room';
+    if (activeFilter === 'Music') return r.roomType === 'Music Room' || r.category === 'Music';
     if (activeFilter === 'Chat') return r.category === 'Chat' || r.roomType === 'Public Room';
-    if (activeFilter === 'Gaming') return r.roomType === 'Gaming Room' || r.title.includes('Gaming');
-    if (activeFilter === 'PK') return r.category === 'PK';
+    if (activeFilter === 'Gaming') return r.roomType === 'Gaming Room' || r.category === 'Gaming';
     if (activeFilter === 'Public') return r.privacy === 'Public';
     if (activeFilter === 'Private') return r.privacy === 'Private';
     if (activeFilter === 'Friends') return r.privacy === 'Friends Only';
@@ -215,11 +343,11 @@ export const RoomsModuleScreen: React.FC<RoomsModuleProps> = ({
 
   return (
     <div className="relative flex-1 flex flex-col bg-[#060204] overflow-hidden">
-      {/* ROOMS ONLY HEADER (No Video Live tabs or links) */}
+      {/* ROOMS ONLY HEADER */}
       <header className="px-4 pt-3 pb-2 flex items-center justify-between gap-2 border-b border-purple-500/20">
         <div>
           <h1 className="text-base font-display font-extrabold text-white tracking-tight">
-            Rooms
+            Party Rooms
           </h1>
           <p className="text-[10px] text-purple-300">
             Audio, Party, Music, Chat & Gaming Rooms
@@ -227,6 +355,23 @@ export const RoomsModuleScreen: React.FC<RoomsModuleProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => onNavigate('games')}
+            aria-label="Open Games"
+            title="Play Coin Games"
+            className="w-8 h-8 rounded-full vm-gloss-dark-btn border-[#F5B82E]/50 flex items-center justify-center text-[#FFE07D] hover:brightness-125"
+          >
+            <Gamepad2 className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => void loadRooms()}
+            aria-label="Refresh Rooms"
+            className="w-8 h-8 rounded-full vm-gloss-dark-btn flex items-center justify-center text-zinc-300"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loadingRooms ? 'animate-spin' : ''}`} />
+          </button>
           <button
             type="button"
             onClick={() => setShowJoinById(true)}
@@ -277,11 +422,25 @@ export const RoomsModuleScreen: React.FC<RoomsModuleProps> = ({
         </div>
       </div>
 
-      {/* ROOM CARDS ONLY (Strictly zero video livestream feed cards) */}
+      {/* ROOM CARDS ONLY (Host profile picture as default room thumbnail, conditional badges) */}
       <div className="flex-1 overflow-y-auto px-4 pb-4 space-y-2.5 no-scrollbar">
         {visibleRooms.length === 0 ? (
-          <div className="vm-card rounded-2xl p-6 text-center text-xs text-zinc-400">
-            No rooms match this filter. Try another category or create your own room!
+          <div className="vm-card rounded-2xl p-6 text-center space-y-3">
+            <p className="text-xs text-zinc-300 font-semibold">
+              {loadingRooms
+                ? 'Loading active Party Rooms...'
+                : 'No active Party Rooms right now.'}
+            </p>
+            {!loadingRooms && (
+              <button
+                type="button"
+                onClick={() => setShowCreateModal(true)}
+                className="px-4 py-2 rounded-full vm-gloss-red text-xs font-bold text-white inline-flex items-center gap-1.5"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Create Your Own Room</span>
+              </button>
+            )}
           </div>
         ) : (
           visibleRooms.map((room) => (
@@ -291,35 +450,48 @@ export const RoomsModuleScreen: React.FC<RoomsModuleProps> = ({
               onClick={() => void handleOpenRoom(room)}
               className="w-full vm-card rounded-2xl p-3 flex items-center gap-3 text-left hover:brightness-110 transition-all"
             >
-              <RoomEmblemIcon emblem={room.emblem} />
+              {/* Default Room Thumbnail = Host Profile Picture */}
+              <div className="relative w-14 h-14 rounded-2xl overflow-hidden border border-[#F5B82E]/50 shrink-0 bg-[#14041a]">
+                <img
+                  src={room.hostAvatar || DEFAULT_AVATAR_SVG}
+                  alt={room.hostName}
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-cover"
+                />
+                <span className="absolute bottom-0.5 right-0.5 px-1 rounded bg-black/80 text-[7px] font-bold text-[#FFE07D]">
+                  {room.category}
+                </span>
+              </div>
 
               <div className="flex-1 min-w-0">
                 <div className="flex items-center gap-1.5">
                   <span className="text-[13px] font-bold text-white truncate">
                     {room.title}
                   </span>
-                  <span className="px-1.5 py-0.2 rounded bg-purple-900/80 border border-purple-400/50 text-[8px] font-extrabold text-[#FFE07D] shrink-0">
-                    Lv.{room.hostLevel}
-                  </span>
+                  {room.hostLevel > 0 && (
+                    <span className="px-1.5 py-0.2 rounded bg-purple-900/80 border border-purple-400/50 text-[8px] font-extrabold text-[#FFE07D] shrink-0">
+                      Lv.{room.hostLevel}
+                    </span>
+                  )}
                 </div>
 
-                {/* Host Info + Room ID + Privacy */}
+                {/* Host Info + Room ID */}
                 <div className="mt-1 flex items-center gap-2 text-[10px] text-zinc-300">
                   <span className="inline-flex items-center gap-1 truncate">
                     <img
-                      src={room.hostAvatar}
+                      src={room.hostAvatar || DEFAULT_AVATAR_SVG}
                       alt={room.hostName}
                       referrerPolicy="no-referrer"
                       className="w-3.5 h-3.5 rounded-full object-cover"
                     />
                     <span>{room.hostName}</span>
-                    <VerifiedBadge className="w-2.5 h-2.5" />
+                    {room.hostLevel > 0 && <VerifiedBadge className="w-2.5 h-2.5" />}
                   </span>
                   <span className="text-zinc-600">·</span>
                   <span className="font-mono-num text-zinc-400">ID: {room.roomCode}</span>
                 </div>
 
-                {/* Room Type, Privacy & Participant Count */}
+                {/* Room Type, Privacy & Real Participant Count */}
                 <div className="mt-1 flex items-center gap-2 text-[10px]">
                   <span className="px-2 py-0.2 rounded-full bg-white/10 text-purple-200 font-semibold">
                     {room.roomType}
@@ -340,11 +512,15 @@ export const RoomsModuleScreen: React.FC<RoomsModuleProps> = ({
                 </div>
               </div>
 
-              <div className="flex flex-col items-end gap-1 shrink-0">
-                <span className="px-1.5 py-0.5 rounded vm-gloss-gold text-[8px] font-black inline-flex items-center gap-0.5">
-                  <Crown className="w-2.5 h-2.5" /> VIP
+              <div className="flex flex-col items-end justify-between gap-1.5 shrink-0">
+                {(room.vipLevel || 0) > 0 && (
+                  <span className="px-1.5 py-0.5 rounded vm-gloss-gold text-[8px] font-black inline-flex items-center gap-0.5">
+                    <Crown className="w-2.5 h-2.5" /> VIP {room.vipLevel}
+                  </span>
+                )}
+                <span className="px-2.5 py-1 rounded-full vm-gloss-red text-[9px] font-extrabold text-white">
+                  Join
                 </span>
-                <ChevronRight className="w-4 h-4 text-zinc-400" />
               </div>
             </button>
           ))
@@ -356,11 +532,11 @@ export const RoomsModuleScreen: React.FC<RoomsModuleProps> = ({
         <div className="absolute inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
           <form
             onSubmit={handleCreateRoom}
-            className="w-full vm-card-gold rounded-3xl p-4 space-y-3"
+            className="w-full vm-card-gold rounded-3xl p-4 space-y-3 max-h-[88vh] overflow-y-auto no-scrollbar"
           >
             <div className="flex items-center justify-between">
               <h2 className="text-sm font-display font-bold text-[#FFE07D]">
-                Create Room
+                Create Party Room
               </h2>
               <button
                 type="button"
@@ -372,12 +548,13 @@ export const RoomsModuleScreen: React.FC<RoomsModuleProps> = ({
             </div>
 
             <div>
-              <label className="text-[10px] text-zinc-400 block mb-1">Room Title</label>
+              <label className="text-[10px] text-zinc-400 block mb-1">Room Name</label>
               <input
                 type="text"
                 required
                 value={newRoomTitle}
                 onChange={(e) => setNewRoomTitle(e.target.value)}
+                placeholder="Enter room name..."
                 className="w-full h-9 rounded-xl vm-input px-3 text-xs text-white"
               />
             </div>
@@ -390,9 +567,9 @@ export const RoomsModuleScreen: React.FC<RoomsModuleProps> = ({
                     'Audio Room',
                     'Party Room',
                     'Music Room',
+                    'Gaming Room',
                     'Public Room',
                     'Private Room',
-                    'Video Room',
                   ] as RoomCategoryType[]
                 ).map((cat) => (
                   <button
@@ -432,11 +609,34 @@ export const RoomsModuleScreen: React.FC<RoomsModuleProps> = ({
             </div>
 
             <div>
+              <label className="text-[10px] text-zinc-400 block mb-1">
+                Room Interior Theme
+              </label>
+              <div className="grid grid-cols-5 gap-1">
+                {ROOM_BACKGROUNDS.map((bg) => (
+                  <button
+                    key={bg.id}
+                    type="button"
+                    onClick={() => setNewRoomBg(bg.id)}
+                    className={`py-1.5 rounded-xl text-[9px] font-bold ${
+                      newRoomBg === bg.id
+                        ? 'vm-gloss-red text-white'
+                        : 'vm-gloss-dark-btn text-zinc-300'
+                    }`}
+                  >
+                    {bg.id}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div>
               <label className="text-[10px] text-zinc-400 block mb-1">Topic</label>
               <input
                 type="text"
                 value={newRoomTopic}
                 onChange={(e) => setNewRoomTopic(e.target.value)}
+                placeholder="Open voice chat, music, Ludo..."
                 className="w-full h-9 rounded-xl vm-input px-3 text-xs text-white"
               />
             </div>
@@ -471,9 +671,7 @@ export const RoomsModuleScreen: React.FC<RoomsModuleProps> = ({
               </button>
             </div>
             <p className="text-[11px] text-zinc-400">
-              Try <span className="text-[#FFE07D] font-mono-num">768943</span>,{' '}
-              <span className="text-[#FFE07D] font-mono-num">542190</span>, or{' '}
-              <span className="text-[#FFE07D] font-mono-num">883120</span>
+              Enter the 6-digit Room ID shared by the Room Host.
             </p>
             <input
               type="text"

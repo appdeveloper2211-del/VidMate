@@ -1,20 +1,92 @@
-import { CoHostGrants, SystemRole } from '../../server';
+import type {
+  CoHostGrants,
+  ServerLiveStream,
+  ServerLudoState,
+  ServerRoom,
+  ServerRoomMember,
+  ServerRoomSeat,
+  ServerUserProfile,
+  SystemRole,
+} from '../../server';
+import type {
+  DirectMessage,
+  GameId,
+  GameRoundResult,
+  InboxThread,
+  VideoPost,
+  WalletTransaction,
+} from '../types';
 
-export type { SystemRole, CoHostGrants };
+export type {
+  SystemRole,
+  CoHostGrants,
+  ServerLiveStream,
+  ServerLudoState,
+  ServerRoom,
+  ServerRoomMember,
+  ServerRoomSeat,
+  ServerUserProfile,
+};
+
+const BACKEND_BASE = (import.meta.env.VITE_BACKEND_URL || '').replace(/\/$/, '');
 
 let activeBearerToken: string | null = null;
+let firebaseIdToken: string | null = null;
+
+export function apiUrl(path: string): string {
+  return `${BACKEND_BASE}${path}`;
+}
+
+export function setFirebaseIdToken(token: string | null) {
+  firebaseIdToken = token;
+}
+
+export function getAuthHeader(): string | null {
+  if (activeBearerToken) return `Bearer ${activeBearerToken}`;
+  if (firebaseIdToken) return `Bearer ${firebaseIdToken}`;
+  return null;
+}
+
+async function ensureAuthHeader(): Promise<string | null> {
+  const existing = getAuthHeader();
+  if (existing) return existing;
+  return null;
+}
+
+export async function fetchBackendHealth(): Promise<{
+  ok: boolean;
+  agoraConfigured: boolean;
+  firebaseAdminReady: boolean;
+} | null> {
+  try {
+    const res = await fetch(apiUrl('/api/health'));
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
+export function clearBackendSessionToken() {
+  activeBearerToken = null;
+}
 
 export async function createBackendSession(params: {
-  userId: string;
-  username: string;
+  userId?: string;
+  username?: string;
+  avatar?: string;
   role: SystemRole;
   coHostGrants?: Partial<CoHostGrants>;
   guestApproved?: boolean;
+  sandboxTestId?: string;
 }) {
-  const res = await fetch('/api/auth/session', {
+  const res = await fetch(apiUrl('/api/auth/session'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(params),
+    body: JSON.stringify({
+      ...params,
+      firebaseIdToken: params.sandboxTestId ? undefined : firebaseIdToken || undefined,
+    }),
   });
   if (!res.ok) {
     throw new Error('Failed to create role session');
@@ -28,45 +100,162 @@ export async function createBackendSession(params: {
     role: SystemRole;
     coHostGrants: CoHostGrants;
     guestApproved: boolean;
+    coins?: number;
+    isTestAccount?: boolean;
+    isTestSandbox?: boolean;
+    profile?: ServerUserProfile;
   };
+}
+
+export async function fetchDevSandboxApi(): Promise<{
+  accounts: Array<{ profile: ServerUserProfile; coins: number }>;
+}> {
+  try {
+    const res = await fetch(apiUrl('/api/dev/sandbox'));
+    if (!res.ok) return { accounts: [] };
+    const data = await res.json();
+    return { accounts: Array.isArray(data.accounts) ? data.accounts : [] };
+  } catch {
+    return { accounts: [] };
+  }
+}
+
+export async function seedDevSandboxApi(): Promise<{
+  ok: boolean;
+  room?: ServerRoom;
+  stream?: ServerLiveStream;
+} | null> {
+  try {
+    const res = await fetch(apiUrl('/api/dev/sandbox/seed'), { method: 'POST' });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
+export async function requestAgoraRtcToken(params: {
+  channelName: string;
+  channelType: 'live' | 'room';
+  resourceId?: string;
+  requestedRole?: 'publisher' | 'subscriber';
+}): Promise<
+  | {
+      ok: true;
+      token: string;
+      appId: string;
+      uid: number;
+      channelName: string;
+      role: 'publisher' | 'subscriber';
+      expiresAt: number;
+    }
+  | {
+      ok: false;
+      status: number;
+      error: string;
+      unconfigured?: boolean;
+    }
+> {
+  const authHeader = await ensureAuthHeader();
+  const res = await fetch(apiUrl('/api/agora/token'), {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(authHeader ? { Authorization: authHeader } : {}),
+    },
+    body: JSON.stringify(params),
+  });
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    return {
+      ok: false,
+      status: res.status,
+      error: data.error || `Failed to obtain RTC token (${res.status})`,
+      unconfigured: res.status === 503,
+    };
+  }
+  return { ok: true, ...data };
+}
+
+// ==========================================
+// VIDEO LIVE API
+// ==========================================
+export async function fetchActiveLiveStreams(): Promise<ServerLiveStream[]> {
+  try {
+    const res = await fetch(apiUrl('/api/live/streams'));
+    if (!res.ok) return [];
+    const data = await res.json();
+    return Array.isArray(data.streams) ? data.streams : [];
+  } catch {
+    return [];
+  }
 }
 
 export async function createOwnLiveStream(
   title: string,
-  coverTheme = 'Crimson Studio'
-): Promise<{ id: string } | null> {
-  if (!activeBearerToken) return null;
-  const res = await fetch('/api/live/streams', {
+  coverTheme = 'Crimson Studio',
+  category: 'Following' | 'Popular' = 'Popular'
+): Promise<ServerLiveStream | null> {
+  const authHeader = await ensureAuthHeader();
+  if (!authHeader) return null;
+  const res = await fetch(apiUrl('/api/live/streams'), {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${activeBearerToken}`,
+      Authorization: authHeader,
     },
-    body: JSON.stringify({ title, coverTheme }),
+    body: JSON.stringify({ title, coverTheme, category }),
   });
   if (!res.ok) return null;
   const data = await res.json().catch(() => null);
   return data?.stream || null;
 }
 
+export async function joinLiveStreamApi(streamId: string): Promise<ServerLiveStream | null> {
+  const authHeader = await ensureAuthHeader();
+  if (!authHeader) return null;
+  const res = await fetch(apiUrl(`/api/live/streams/${encodeURIComponent(streamId)}/join`), {
+    method: 'POST',
+    headers: { Authorization: authHeader },
+  });
+  if (!res.ok) return null;
+  const data = await res.json().catch(() => null);
+  return data?.stream || null;
+}
+
+export async function leaveLiveStreamApi(streamId: string): Promise<boolean> {
+  const authHeader = await ensureAuthHeader();
+  if (!authHeader) return false;
+  const res = await fetch(apiUrl(`/api/live/streams/${encodeURIComponent(streamId)}/leave`), {
+    method: 'POST',
+    headers: { Authorization: authHeader },
+  });
+  return res.ok;
+}
+
+export async function endLiveStreamApi(streamId: string): Promise<{ ok: boolean; error?: string }> {
+  const authHeader = await ensureAuthHeader();
+  if (!authHeader) return { ok: false, error: 'Unauthorized' };
+  const res = await fetch(apiUrl(`/api/live/streams/${encodeURIComponent(streamId)}/end`), {
+    method: 'POST',
+    headers: { Authorization: authHeader },
+  });
+  const data = await res.json().catch(() => ({}));
+  return { ok: res.ok, error: data.error };
+}
+
 export async function dispatchLiveAction(
   streamId: string,
   action: string,
   payload: Record<string, unknown> = {}
-): Promise<{ ok: boolean; status: number; error?: string; stream?: unknown }> {
-  if (!activeBearerToken) {
-    await createBackendSession({
-      userId: 'viewer-default',
-      username: 'Viewer',
-      role: 'VIEWER',
-    });
-  }
-
-  const res = await fetch(`/api/live/streams/${encodeURIComponent(streamId)}/action`, {
+): Promise<{ ok: boolean; status: number; error?: string; stream?: ServerLiveStream }> {
+  const authHeader = await ensureAuthHeader();
+  const res = await fetch(apiUrl(`/api/live/streams/${encodeURIComponent(streamId)}/action`), {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${activeBearerToken}`,
+      ...(authHeader ? { Authorization: authHeader } : {}),
     },
     body: JSON.stringify({ action, ...payload }),
   });
@@ -80,17 +269,48 @@ export async function dispatchLiveAction(
   };
 }
 
+// ==========================================
+// PARTY ROOMS API
+// ==========================================
+export async function fetchActiveRoomsApi(): Promise<ServerRoom[]> {
+  try {
+    const res = await fetch(apiUrl('/api/rooms'));
+    if (!res.ok) return [];
+    const data = await res.json();
+    return Array.isArray(data.rooms) ? data.rooms : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchRoomDetailApi(roomId: string): Promise<ServerRoom | null> {
+  const authHeader = await ensureAuthHeader();
+  if (!authHeader) return null;
+  const res = await fetch(apiUrl(`/api/rooms/${encodeURIComponent(roomId)}`), {
+    headers: { Authorization: authHeader },
+  });
+  if (!res.ok) return null;
+  const data = await res.json().catch(() => null);
+  return data?.room || null;
+}
+
 export async function createServerRoom(params: {
   title: string;
   roomType: string;
+  category?: string;
   privacy: 'Public' | 'Private' | 'Friends Only';
-}): Promise<{ id: string; roomCode: string } | null> {
-  if (!activeBearerToken) return null;
-  const res = await fetch('/api/rooms', {
+  topic?: string;
+  announcement?: string;
+  backgroundTheme?: 'Royal' | 'Luxury' | 'Neon' | 'Nature' | 'Galaxy';
+  backgroundUrl?: string;
+}): Promise<ServerRoom | null> {
+  const authHeader = await ensureAuthHeader();
+  if (!authHeader) return null;
+  const res = await fetch(apiUrl('/api/rooms'), {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${activeBearerToken}`,
+      Authorization: authHeader,
     },
     body: JSON.stringify(params),
   });
@@ -99,28 +319,474 @@ export async function createServerRoom(params: {
   return data?.room || null;
 }
 
+export async function joinRoomApi(roomId: string): Promise<ServerRoom | null> {
+  const authHeader = await ensureAuthHeader();
+  if (!authHeader) return null;
+  const res = await fetch(apiUrl(`/api/rooms/${encodeURIComponent(roomId)}/join`), {
+    method: 'POST',
+    headers: { Authorization: authHeader },
+  });
+  if (!res.ok) return null;
+  const data = await res.json().catch(() => null);
+  return data?.room || null;
+}
+
+export async function leaveRoomApi(roomId: string): Promise<boolean> {
+  const authHeader = await ensureAuthHeader();
+  if (!authHeader) return false;
+  const res = await fetch(apiUrl(`/api/rooms/${encodeURIComponent(roomId)}/leave`), {
+    method: 'POST',
+    headers: { Authorization: authHeader },
+  });
+  return res.ok;
+}
+
+export async function endRoomApi(roomId: string): Promise<{ ok: boolean; error?: string }> {
+  const authHeader = await ensureAuthHeader();
+  if (!authHeader) return { ok: false, error: 'Unauthorized' };
+  const res = await fetch(apiUrl(`/api/rooms/${encodeURIComponent(roomId)}/end`), {
+    method: 'POST',
+    headers: { Authorization: authHeader },
+  });
+  const data = await res.json().catch(() => ({}));
+  return { ok: res.ok, error: data.error };
+}
+
 export async function dispatchRoomControl(
   roomId: string,
   action: string,
   payload: Record<string, unknown> = {}
-): Promise<{ ok: boolean; status: number; error?: string }> {
-  if (!activeBearerToken) {
-    await createBackendSession({
-      userId: '10293847',
-      username: 'Sania Khan',
-      role: 'HOST',
-    });
-  }
-
-  const res = await fetch(`/api/rooms/${encodeURIComponent(roomId)}/control`, {
+): Promise<{ ok: boolean; status: number; error?: string; room?: ServerRoom }> {
+  const authHeader = await ensureAuthHeader();
+  const res = await fetch(apiUrl(`/api/rooms/${encodeURIComponent(roomId)}/control`), {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${activeBearerToken}`,
+      ...(authHeader ? { Authorization: authHeader } : {}),
     },
     body: JSON.stringify({ action, ...payload }),
   });
 
   const data = await res.json().catch(() => ({}));
-  return { ok: res.ok, status: res.status, error: data.error };
+  return { ok: res.ok, status: res.status, error: data.error, room: data.room };
+}
+
+// ==========================================
+// PROFILE, USERS & FOLLOW API
+// ==========================================
+export async function searchRegisteredUsersApi(queryStr = ''): Promise<ServerUserProfile[]> {
+  const authHeader = await ensureAuthHeader();
+  if (!authHeader) return [];
+  const res = await fetch(apiUrl(`/api/users?q=${encodeURIComponent(queryStr)}`), {
+    headers: { Authorization: authHeader },
+  });
+  if (!res.ok) return [];
+  const data = await res.json().catch(() => ({}));
+  return Array.isArray(data.users) ? data.users : [];
+}
+
+export async function fetchOwnProfileApi(): Promise<ServerUserProfile | null> {
+  const authHeader = await ensureAuthHeader();
+  if (!authHeader) return null;
+  const res = await fetch(apiUrl('/api/profile'), {
+    headers: { Authorization: authHeader },
+  });
+  if (!res.ok) return null;
+  const data = await res.json().catch(() => null);
+  return data?.profile || null;
+}
+
+export async function uploadProfileMediaApi(
+  kind: 'avatar' | 'cover',
+  file: File
+): Promise<string | null> {
+  const authHeader = await ensureAuthHeader();
+  if (!authHeader) return null;
+  const imageBase64 = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Failed to read image file'));
+    reader.readAsDataURL(file);
+  });
+  const res = await fetch(apiUrl('/api/profile/media'), {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: authHeader,
+    },
+    body: JSON.stringify({
+      kind,
+      imageBase64,
+      mimeType: file.type || 'image/jpeg',
+    }),
+  });
+  if (!res.ok) return null;
+  const data = await res.json().catch(() => null);
+  return data?.url ? apiUrl(String(data.url)) : null;
+}
+
+export async function fetchUserProfileApi(
+  targetId: string
+): Promise<{ profile: ServerUserProfile; isFollowing: boolean } | null> {
+  const authHeader = await ensureAuthHeader();
+  if (!authHeader) return null;
+  const res = await fetch(apiUrl(`/api/profile/${encodeURIComponent(targetId)}`), {
+    headers: { Authorization: authHeader },
+  });
+  if (!res.ok) return null;
+  return res.json();
+}
+
+export async function updateProfileApi(
+  targetUserId: string,
+  updates: Partial<{
+    name: string;
+    handle: string;
+    bio: string;
+    avatar: string;
+    coverId: string;
+    customCoverUrl: string;
+    city: string;
+    countryCode: string;
+    gender: string;
+    birthday: string;
+  }>
+): Promise<{ ok: boolean; status: number; error?: string; profile?: ServerUserProfile; nextAllowedAt?: number }> {
+  const authHeader = await ensureAuthHeader();
+  if (!authHeader) return { ok: false, status: 401, error: 'Unauthorized' };
+  const res = await fetch(apiUrl(`/api/profile/${encodeURIComponent(targetUserId)}`), {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: authHeader,
+    },
+    body: JSON.stringify(updates),
+  });
+  const data = await res.json().catch(() => ({}));
+  return {
+    ok: res.ok,
+    status: res.status,
+    error: data.error,
+    profile: data.profile,
+    nextAllowedAt: data.nextAllowedAt,
+  };
+}
+
+export async function toggleFollowApi(
+  targetId: string,
+  follow: boolean,
+  targetName?: string
+): Promise<{
+  ok: boolean;
+  error?: string;
+  following?: boolean;
+  myFollowingCount?: number;
+  targetFollowersCount?: number;
+}> {
+  const authHeader = await ensureAuthHeader();
+  if (!authHeader) return { ok: false, error: 'Unauthorized' };
+  const res = await fetch(apiUrl(`/api/follow/${encodeURIComponent(targetId)}`), {
+    method: follow ? 'POST' : 'DELETE',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: authHeader,
+    },
+    body: follow ? JSON.stringify({ targetName }) : undefined,
+  });
+  const data = await res.json().catch(() => ({}));
+  return { ok: res.ok, ...data };
+}
+
+// ==========================================
+// INBOX, EDIT/DELETE/REPLY & VOICE API
+// ==========================================
+export async function fetchInboxThreadsApi(): Promise<InboxThread[]> {
+  const authHeader = await ensureAuthHeader();
+  if (!authHeader) return [];
+  const res = await fetch(apiUrl('/api/inbox'), {
+    headers: { Authorization: authHeader },
+  });
+  if (!res.ok) return [];
+  const data = await res.json().catch(() => ({}));
+  return Array.isArray(data.threads) ? data.threads : [];
+}
+
+export async function startDmThreadApi(
+  targetUserId: string,
+  targetName?: string,
+  targetAvatar?: string
+): Promise<InboxThread | null> {
+  const authHeader = await ensureAuthHeader();
+  if (!authHeader) return null;
+  const res = await fetch(apiUrl('/api/inbox/threads'), {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: authHeader,
+    },
+    body: JSON.stringify({ targetUserId, targetName, targetAvatar }),
+  });
+  if (!res.ok) return null;
+  const data = await res.json().catch(() => null);
+  return data?.thread || null;
+}
+
+export async function uploadVoiceRecordingApi(
+  audioBase64: string,
+  mimeType: string,
+  durationSec: number
+): Promise<{ mediaUrl: string; durationSec: number } | null> {
+  const authHeader = await ensureAuthHeader();
+  if (!authHeader) return null;
+  const res = await fetch(apiUrl('/api/inbox/voice'), {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: authHeader,
+    },
+    body: JSON.stringify({ audioBase64, mimeType, durationSec }),
+  });
+  if (!res.ok) return null;
+  const data = await res.json().catch(() => null);
+  return data ? { mediaUrl: apiUrl(data.mediaUrl), durationSec: data.durationSec } : null;
+}
+
+export async function sendInboxMessageApi(
+  threadId: string,
+  payload: {
+    text: string;
+    kind?: DirectMessage['kind'];
+    mediaUrl?: string;
+    durationSec?: number;
+    giftName?: string;
+    replyToId?: string;
+    replyToText?: string;
+    replyToSender?: string;
+  }
+): Promise<DirectMessage | null> {
+  const authHeader = await ensureAuthHeader();
+  if (!authHeader) return null;
+  const res = await fetch(apiUrl(`/api/inbox/${encodeURIComponent(threadId)}/messages`), {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: authHeader,
+    },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) return null;
+  const data = await res.json().catch(() => null);
+  return data?.message || null;
+}
+
+export async function editInboxMessageApi(
+  threadId: string,
+  msgId: string,
+  text: string
+): Promise<{ ok: boolean; error?: string; message?: DirectMessage }> {
+  const authHeader = await ensureAuthHeader();
+  if (!authHeader) return { ok: false, error: 'Unauthorized' };
+  const res = await fetch(
+    apiUrl(`/api/inbox/${encodeURIComponent(threadId)}/messages/${encodeURIComponent(msgId)}`),
+    {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: authHeader,
+      },
+      body: JSON.stringify({ text }),
+    }
+  );
+  const data = await res.json().catch(() => ({}));
+  return { ok: res.ok, error: data.error, message: data.message };
+}
+
+export async function deleteInboxMessageApi(
+  threadId: string,
+  msgId: string
+): Promise<{ ok: boolean; error?: string; message?: DirectMessage }> {
+  const authHeader = await ensureAuthHeader();
+  if (!authHeader) return { ok: false, error: 'Unauthorized' };
+  const res = await fetch(
+    apiUrl(`/api/inbox/${encodeURIComponent(threadId)}/messages/${encodeURIComponent(msgId)}`),
+    {
+      method: 'DELETE',
+      headers: { Authorization: authHeader },
+    }
+  );
+  const data = await res.json().catch(() => ({}));
+  return { ok: res.ok, error: data.error, message: data.message };
+}
+
+// ==========================================
+// VIDEOS API
+// ==========================================
+export async function fetchServerVideosApi(): Promise<VideoPost[]> {
+  try {
+    const res = await fetch(apiUrl('/api/videos'));
+    if (!res.ok) return [];
+    const data = await res.json();
+    if (!Array.isArray(data.videos)) return [];
+    return data.videos.map((v: Record<string, unknown>) => ({
+      id: String(v.id),
+      authorId: String(v.authorId || ''),
+      handle: String(v.handle || '@user'),
+      displayName: String(v.displayName || 'Creator'),
+      verified: false,
+      avatar: String(v.avatar || ''),
+      poster: String(v.poster || ''),
+      videoUrl: v.videoUrl ? String(v.videoUrl) : undefined,
+      caption: String(v.caption || ''),
+      hashtags: String(v.hashtags || ''),
+      likes: Number(v.likes || 0),
+      likesDisplay: String(v.likes || 0),
+      commentsDisplay: '0',
+      sharesDisplay: '0',
+      viewsDisplay: '1',
+      category: (v.category as VideoPost['category']) || 'For You',
+      soundName: String(v.soundName || 'Original Sound'),
+    }));
+  } catch {
+    return [];
+  }
+}
+
+export async function publishVideoApi(post: {
+  caption: string;
+  hashtags: string;
+  category: 'Following' | 'For You' | 'Trending';
+  poster: string;
+  videoUrl?: string;
+  soundName?: string;
+}): Promise<VideoPost | null> {
+  const authHeader = await ensureAuthHeader();
+  if (!authHeader) return null;
+  const res = await fetch(apiUrl('/api/videos'), {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: authHeader,
+    },
+    body: JSON.stringify(post),
+  });
+  if (!res.ok) return null;
+  const data = await res.json().catch(() => null);
+  const v = data?.video;
+  if (!v) return null;
+  return {
+    id: String(v.id),
+    authorId: String(v.authorId || ''),
+    handle: String(v.handle || '@user'),
+    displayName: String(v.displayName || 'Creator'),
+    verified: false,
+    avatar: String(v.avatar || ''),
+    poster: String(v.poster || ''),
+    videoUrl: v.videoUrl ? String(v.videoUrl) : undefined,
+    caption: String(v.caption || ''),
+    hashtags: String(v.hashtags || ''),
+    likes: 0,
+    likesDisplay: '0',
+    commentsDisplay: '0',
+    sharesDisplay: '0',
+    viewsDisplay: '1',
+    category: v.category || 'For You',
+    soundName: String(v.soundName || 'Original Sound'),
+  };
+}
+
+// ==========================================
+// WALLET & COIN GAMES API
+// ==========================================
+export async function fetchWalletApi(): Promise<{
+  coins: number;
+  transactions: WalletTransaction[];
+  isTestAccount: boolean;
+} | null> {
+  const authHeader = await ensureAuthHeader();
+  if (!authHeader) return null;
+  const res = await fetch(apiUrl('/api/wallet'), {
+    headers: { Authorization: authHeader },
+  });
+  if (!res.ok) return null;
+  return res.json().catch(() => null);
+}
+
+export async function topupWalletApi(
+  coins: number,
+  title?: string,
+  type: 'topup' | 'earn' = 'topup'
+): Promise<{ coins: number; transactions: WalletTransaction[] } | null> {
+  const authHeader = await ensureAuthHeader();
+  if (!authHeader) return null;
+  const res = await fetch(apiUrl('/api/wallet/topup'), {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: authHeader,
+    },
+    body: JSON.stringify({ coins, title, type }),
+  });
+  if (!res.ok) return null;
+  return res.json().catch(() => null);
+}
+
+export async function spendWalletApi(
+  amount: number,
+  title: string
+): Promise<{ ok: boolean; coins?: number; error?: string }> {
+  const authHeader = await ensureAuthHeader();
+  if (!authHeader) return { ok: false, error: 'Unauthorized' };
+  const res = await fetch(apiUrl('/api/wallet/spend'), {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: authHeader,
+    },
+    body: JSON.stringify({ amount, title }),
+  });
+  const data = await res.json().catch(() => ({}));
+  return { ok: res.ok, coins: data.coins, error: data.error };
+}
+
+export async function fetchGameHistoryApi(): Promise<GameRoundResult[]> {
+  const authHeader = await ensureAuthHeader();
+  if (!authHeader) return [];
+  const res = await fetch(apiUrl('/api/games/history'), {
+    headers: { Authorization: authHeader },
+  });
+  if (!res.ok) return [];
+  const data = await res.json().catch(() => ({}));
+  return Array.isArray(data.rounds) ? data.rounds : [];
+}
+
+export async function playGameApi(params: {
+  gameId: GameId;
+  bet: number;
+  choice?: string;
+  pickedIndex?: number;
+}): Promise<{
+  ok: boolean;
+  error?: string;
+  round?: GameRoundResult;
+  coins?: number;
+  transaction?: WalletTransaction;
+}> {
+  const authHeader = await ensureAuthHeader();
+  if (!authHeader) return { ok: false, error: 'Session required to play' };
+  const res = await fetch(apiUrl('/api/games/play'), {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: authHeader,
+    },
+    body: JSON.stringify(params),
+  });
+  const data = await res.json().catch(() => ({}));
+  return {
+    ok: res.ok,
+    error: data.error,
+    round: data.round,
+    coins: typeof data.coins === 'number' ? data.coins : undefined,
+    transaction: data.transaction,
+  };
 }

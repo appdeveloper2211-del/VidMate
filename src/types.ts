@@ -6,7 +6,6 @@ export type ScreenId =
   | 'live'
   | 'guest'
   | 'rooms'
-  | 'pk'
   | 'discover'
   | 'create'
   | 'inbox'
@@ -16,7 +15,8 @@ export type ScreenId =
   | 'gifts'
   | 'wallet'
   | 'vip'
-  | 'settings';
+  | 'settings'
+  | 'games';
 
 export type GiftArtId =
   | 'rose'
@@ -43,7 +43,7 @@ export type RoomCategoryType =
   | 'Private Room'
   | 'Public Room';
 
-export type RoomRole = 'host' | 'co-host' | 'admin' | 'moderator' | 'guest';
+export type RoomRole = 'host' | 'co-host' | 'admin' | 'moderator' | 'participant' | 'viewer';
 
 export interface RoomSeat {
   seatNumber: number;
@@ -81,13 +81,42 @@ export interface RoomMessage {
   type: 'chat' | 'gift' | 'system' | 'announcement';
 }
 
+export type RoomBackgroundTheme = 'Royal' | 'Luxury' | 'Neon' | 'Nature' | 'Galaxy';
+
+export type LudoColor = 'red' | 'green' | 'yellow' | 'blue';
+
+export interface LudoToken {
+  id: number;
+  progress: number; // -1 = home yard, 0..55 = track, 56 = finished center
+}
+
+export interface LudoPlayerState {
+  color: LudoColor;
+  name: string;
+  uid?: string;
+  tokens: LudoToken[];
+}
+
+export interface LudoGameState {
+  active: boolean;
+  status: 'waiting' | 'playing' | 'finished';
+  currentTurnIndex: number;
+  diceValue: number | null;
+  rolledThisTurn: boolean;
+  winner?: string;
+  lastEvent?: string;
+  players: LudoPlayerState[];
+}
+
 export interface VideoPost {
   id: string;
+  authorId?: string;
   handle: string;
   displayName: string;
   verified: boolean;
   avatar: string;
   poster: string;
+  videoUrl?: string;
   posterCropClass?: string;
   caption: string;
   hashtags: string;
@@ -110,11 +139,13 @@ export interface LiveStreamItem {
   avatar: string;
   thumbnail: string;
   viewers: string;
-  category: 'Popular' | 'PK' | 'Audio' | 'Battle';
+  viewerCount?: number;
+  category: 'Following' | 'Popular';
   title: string;
-  isPk?: boolean;
   level: number;
   vipLevel: number;
+  channelName?: string;
+  isLive?: boolean;
 }
 
 export interface RoomItem {
@@ -122,12 +153,14 @@ export interface RoomItem {
   roomCode: string;
   title: string;
   members: number;
-  category: 'Popular' | 'Party' | 'Chat' | 'PK';
+  category: 'Popular' | 'Party' | 'Chat' | 'Music' | 'Gaming';
   roomType: RoomCategoryType;
   emblem: 'mic' | 'heart' | 'quill' | 'gaming';
+  hostId?: string;
   hostName: string;
   hostAvatar: string;
   hostLevel: number;
+  vipLevel?: number;
   topic: string;
   announcement: string;
   privacy: 'Public' | 'Private' | 'Friends Only';
@@ -136,6 +169,9 @@ export interface RoomItem {
   chatEnabled: boolean;
   giftsEnabled: boolean;
   seatRequestsEnabled: boolean;
+  backgroundTheme?: RoomBackgroundTheme;
+  backgroundUrl?: string;
+  ludoEnabled?: boolean;
 }
 
 export interface GiftItem {
@@ -167,6 +203,7 @@ export interface ChatMessage {
 
 export interface DirectMessage {
   id: string;
+  senderId?: string;
   fromMe: boolean;
   text: string;
   time: string;
@@ -174,10 +211,17 @@ export interface DirectMessage {
   mediaUrl?: string;
   durationSec?: number;
   giftName?: string;
+  edited?: boolean;
+  deleted?: boolean;
+  replyToId?: string;
+  replyToText?: string;
+  replyToSender?: string;
 }
 
 export interface InboxThread {
   id: string;
+  participantIds?: string[];
+  targetUserId?: string;
   name: string;
   handle: string;
   avatar: string;
@@ -229,17 +273,39 @@ export interface WalletTransaction {
   id: string;
   title: string;
   amount: number;
-  type: 'topup' | 'gift' | 'earn' | 'withdraw' | 'call';
+  type: 'topup' | 'gift' | 'earn' | 'withdraw' | 'call' | 'game';
+  time: string;
+}
+
+export type GameId = 'dice' | 'wheel' | 'treasure';
+
+export interface GameRoundResult {
+  id: string;
+  gameId: GameId;
+  gameName: string;
+  bet: number;
+  multiplier: number;
+  payout: number;
+  net: number;
+  won: boolean;
+  summary: string;
+  dice?: [number, number];
+  segmentLabel?: string;
+  pickedIndex?: number;
+  revealedMultipliers?: number[];
+  coinsAfter: number;
   time: string;
 }
 
 export interface UserProfile {
+  uid?: string;
   name: string;
   handle: string;
   id: string;
   bio: string;
   avatar: string;
   coverId: ProfileCoverId;
+  customCoverUrl?: string;
   countryCode: string;
   countryName: string;
   countryFlag: string;
@@ -262,4 +328,20 @@ export interface UserProfile {
   verified: boolean;
   followingMe?: boolean;
   badges: string[];
+  giftCollection?: { name: string; art: GiftArtId; count: number }[];
+  nameUpdatedAt?: number;
+  handleUpdatedAt?: number;
 }
+
+export type MinimizedSession =
+  | {
+      kind: 'room';
+      room: RoomItem;
+      role: RoomRole;
+      channelName: string;
+    }
+  | {
+      kind: 'live';
+      stream: LiveStreamItem;
+      isOwnBroadcast: boolean;
+    };

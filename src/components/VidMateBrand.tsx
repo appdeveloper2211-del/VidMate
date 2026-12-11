@@ -585,7 +585,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({
   unreadInbox = 3,
 }) => {
   const isHome = activeScreen === 'home' || activeScreen === 'discover';
-  const isLive = activeScreen === 'live' || activeScreen === 'pk';
+  const isLive = activeScreen === 'live' || activeScreen === 'guest';
   const isRooms = activeScreen === 'rooms';
   const isInbox = activeScreen === 'inbox' || activeScreen === 'notifications';
   const isProfile =
