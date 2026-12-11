@@ -1,0 +1,184 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --vm-bg: #060204;
+    --vm-surface: #120609;
+    --vm-surface-elevated: #1b090e;
+    --vm-red: #e50914;
+    --vm-red-bright: #ff2436;
+    --vm-red-deep: #7a030a;
+    --vm-gold: #f5b82e;
+    --vm-gold-bright: #ffe07d;
+    --vm-silver: #d4d8e0;
+  }
+
+  body {
+    font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+    background-color: #050203;
+    color: #ffffff;
+    overflow-x: hidden;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: 'Outfit', 'Plus Jakarta Sans', sans-serif;
+  }
+
+  .font-mono-num {
+    font-family: 'JetBrains Mono', monospace;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Custom VidMate LIVE Surface & Glossy 3D Styling */
+.vm-phone-bezel {
+  background: linear-gradient(145deg, #2a1216 0%, #0b0406 45%, #3d0c14 100%);
+  box-shadow:
+    0 0 0 1.5px rgba(255, 70, 85, 0.55),
+    0 0 0 3px rgba(245, 184, 46, 0.22),
+    0 24px 70px rgba(0, 0, 0, 0.92),
+    0 0 48px rgba(229, 9, 20, 0.25);
+}
+
+.vm-card {
+  background: linear-gradient(180deg, rgba(32, 10, 14, 0.92) 0%, rgba(14, 4, 7, 0.96) 100%);
+  border: 1px solid rgba(255, 58, 74, 0.42);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 6px 20px rgba(0, 0, 0, 0.65),
+    0 0 14px rgba(229, 9, 20, 0.16);
+}
+
+.vm-card-gold {
+  background: linear-gradient(145deg, rgba(46, 12, 16, 0.96) 0%, rgba(18, 5, 8, 0.98) 65%, rgba(56, 32, 6, 0.92) 100%);
+  border: 1px solid rgba(245, 184, 46, 0.55);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 224, 125, 0.25),
+    0 8px 24px rgba(0, 0, 0, 0.7),
+    0 0 18px rgba(229, 9, 20, 0.22);
+}
+
+.vm-gloss-red {
+  background: linear-gradient(180deg, #ff3847 0%, #d90814 52%, #8e020a 100%);
+  border: 1px solid rgba(255, 150, 158, 0.5);
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.45),
+    inset 0 -2px 4px rgba(60, 0, 4, 0.65),
+    0 4px 16px rgba(229, 9, 20, 0.55);
+}
+
+.vm-gloss-red:hover {
+  filter: brightness(1.08);
+}
+
+.vm-gloss-red:active {
+  transform: scale(0.98);
+}
+
+.vm-gloss-silver {
+  background: linear-gradient(180deg, #ffffff 0%, #e4e7ec 55%, #b8bec9 100%);
+  border: 1px solid rgba(255, 255, 255, 0.9);
+  color: #141418;
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 1),
+    0 4px 14px rgba(0, 0, 0, 0.55);
+}
+
+.vm-gloss-silver:active {
+  transform: scale(0.985);
+}
+
+.vm-gloss-gold {
+  background: linear-gradient(180deg, #ffe48d 0%, #f5b428 52%, #b77706 100%);
+  border: 1px solid rgba(255, 238, 175, 0.75);
+  color: #1f0a00;
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.65),
+    0 4px 16px rgba(245, 184, 46, 0.42);
+}
+
+.vm-gloss-dark-btn {
+  background: linear-gradient(180deg, rgba(44, 14, 19, 0.96) 0%, rgba(15, 4, 7, 0.98) 100%);
+  border: 1px solid rgba(255, 92, 105, 0.48);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    0 0 12px rgba(229, 9, 20, 0.22);
+}
+
+.vm-feature-pill {
+  background: linear-gradient(180deg, rgba(42, 8, 13, 0.95) 0%, rgba(16, 3, 6, 0.98) 100%);
+  border: 1px solid rgba(245, 170, 55, 0.55);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 200, 120, 0.25),
+    0 4px 16px rgba(0, 0, 0, 0.65),
+    0 0 14px rgba(229, 9, 20, 0.25);
+}
+
+.vm-feature-pill-active {
+  background: linear-gradient(180deg, rgba(160, 10, 22, 0.96) 0%, rgba(58, 4, 10, 0.98) 100%);
+  border: 1px solid rgba(255, 208, 102, 0.85);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.35),
+    0 0 22px rgba(229, 9, 20, 0.55);
+}
+
+.vm-input {
+  background: linear-gradient(180deg, rgba(22, 7, 10, 0.95) 0%, rgba(10, 3, 5, 0.98) 100%);
+  border: 1px solid rgba(255, 70, 85, 0.42);
+  box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.7);
+}
+
+.vm-input:focus {
+  outline: none;
+  border-color: #ff2e40;
+  box-shadow:
+    inset 0 2px 6px rgba(0, 0, 0, 0.7),
+    0 0 14px rgba(229, 9, 20, 0.4);
+}
+
+/* Hide scrollbars cleanly */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+@keyframes vmPulseGlow {
+  0%, 100% {
+    opacity: 0.75;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.03);
+  }
+}
+
+@keyframes vmFloatGift {
+  0% {
+    opacity: 0;
+    transform: translateY(28px) scale(0.7);
+  }
+  20% {
+    opacity: 1;
+    transform: translateY(0px) scale(1.06);
+  }
+  80% {
+    opacity: 1;
+    transform: translateY(-16px) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-38px) scale(0.92);
+  }
+}
+
+.animate-vm-float-gift {
+  animation: vmFloatGift 2.4s ease-out forwards;
+}
+
+.animate-vm-glow {
+  animation: vmPulseGlow 2.8s ease-in-out infinite;
+}
