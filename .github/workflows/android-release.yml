@@ -1,6 +1,12 @@
 name: VidMate LIVE Android Play Store Release
 
 on:
+  push:
+    branches: [main]
+    tags:
+      - 'v*'
+  pull_request:
+    branches: [main]
   workflow_dispatch:
     inputs:
       version_name:
@@ -8,16 +14,17 @@ on:
         required: false
         default: '1.0.0'
       version_code:
-        description: 'Play Store integer versionCode (increment for each upload)'
+        description: 'Play Store integer versionCode (defaults to run_number if blank)'
         required: false
-        default: '1'
-  push:
-    tags:
-      - 'v*'
+        default: ''
+
+concurrency:
+  group: android-build-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  build-android-release:
-    name: Build Play Store AAB & Release APK
+  build-android:
+    name: Build VidMate LIVE APK & Play Store AAB
     runs-on: ubuntu-latest
     env:
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -30,65 +37,166 @@ jobs:
         uses: actions/setup-node@v5
         with:
           node-version: '24'
+          cache: 'npm'
 
-      - name: Setup Java 21
+      - name: Setup Java 21 & Gradle cache
         uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '21'
+          cache: 'gradle'
+          cache-dependency-path: |
+            android/gradle/wrapper/gradle-wrapper.properties
+            android/**/*.gradle*
 
-      - name: Install npm dependencies
-        run: npm install --no-audit --no-fund
+      - name: Install dependencies (npm ci)
+        run: npm ci --no-audit --no-fund
 
-      - name: Build production web bundle
+      - name: TypeScript check (npm run lint)
+        run: npm run lint
+
+      - name: Production Frontend Build
         env:
           VITE_BACKEND_URL: ${{ secrets.VITE_BACKEND_URL }}
         run: npm run build
 
-      - name: Sync Capacitor Android project
+      - name: Synchronize Capacitor Android project
         run: npx cap sync android
 
-      - name: Decode Play Store signing keystore (if configured)
+      - name: Verify Android SDK & accept licenses
+        run: |
+          if [ -z "${ANDROID_HOME:-}" ] && [ -d "/usr/local/lib/android/sdk" ]; then
+            echo "ANDROID_HOME=/usr/local/lib/android/sdk" >> "$GITHUB_ENV"
+            export ANDROID_HOME="/usr/local/lib/android/sdk"
+          fi
+          SDKMANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          if [ -x "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          fi
+          chmod +x android/gradlew
+
+      - name: Resolve build version & signing configuration
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          INPUT_VERSION_NAME: ${{ github.event.inputs.version_name }}
+          INPUT_VERSION_CODE: ${{ github.event.inputs.version_code }}
         run: |
+          VNAME="${INPUT_VERSION_NAME:-1.0.0}"
+          VCODE="${INPUT_VERSION_CODE:-${GITHUB_RUN_NUMBER:-1}}"
+          echo "VIDMATE_VERSION_NAME=${VNAME}" >> "$GITHUB_ENV"
+          echo "VIDMATE_VERSION_CODE=${VCODE}" >> "$GITHUB_ENV"
+
           if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASS" ]; then
             echo "$KEYSTORE_B64" | base64 --decode > android/release-keystore.jks
             echo "ANDROID_KEYSTORE_PATH=$GITHUB_WORKSPACE/android/release-keystore.jks" >> "$GITHUB_ENV"
             echo "ANDROID_KEYSTORE_PASSWORD=$KEYSTORE_PASS" >> "$GITHUB_ENV"
             echo "ANDROID_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
             echo "ANDROID_KEY_PASSWORD=$KEY_PASS" >> "$GITHUB_ENV"
-            echo "Play Store release signing enabled."
+            echo "HAS_SIGNING_CONFIG=true" >> "$GITHUB_ENV"
+            echo "Release signing configured cleanly."
           else
-            echo "WARNING: ANDROID_KEYSTORE_* secrets not set; building unsigned release APK/AAB."
+            echo "HAS_SIGNING_CONFIG=false" >> "$GITHUB_ENV"
+            echo "::warning::Android signing secrets not configured. Debug APK and unsigned AAB will be built; signed Release APK skipped."
           fi
 
-      - name: Build Play Store AAB & Release APK
-        env:
-          VIDMATE_VERSION_NAME: ${{ github.event.inputs.version_name || '1.0.0' }}
-          VIDMATE_VERSION_CODE: ${{ github.event.inputs.version_code || github.run_number || '1' }}
+      - name: Build & verify Android Debug APK
         run: |
-          chmod +x android/gradlew
           cd android
-          ./gradlew bundleRelease assembleRelease --no-daemon
+          ./gradlew assembleDebug --no-daemon
+          DEBUG_APK="app/build/outputs/apk/debug/app-debug.apk"
+          if [ ! -s "$DEBUG_APK" ]; then
+            echo "::error::Expected Debug APK not generated at $DEBUG_APK"
+            exit 1
+          fi
+          ls -lh "$DEBUG_APK"
+
+      - name: Build & verify Signed Release APK
+        if: env.HAS_SIGNING_CONFIG == 'true'
+        run: |
+          cd android
+          ./gradlew assembleRelease --no-daemon
+          RELEASE_APK="app/build/outputs/apk/release/app-release.apk"
+          if [ ! -s "$RELEASE_APK" ]; then
+            echo "::error::Expected signed Release APK not generated at $RELEASE_APK"
+            exit 1
+          fi
+          APKSIGNER="$(find "${ANDROID_HOME}/build-tools" -name apksigner -type f 2>/dev/null | sort -V | tail -n 1)"
+          if [ -n "$APKSIGNER" ] && [ -x "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --print-certs "$RELEASE_APK"
+          else
+            echo "::error::apksigner not found in ANDROID_HOME/build-tools"
+            exit 1
+          fi
+          ls -lh "$RELEASE_APK"
+
+      - name: Build & verify Release AAB
+        run: |
+          cd android
+          ./gradlew bundleRelease --no-daemon
+          RELEASE_AAB="app/build/outputs/bundle/release/app-release.aab"
+          if [ ! -s "$RELEASE_AAB" ]; then
+            echo "::error::Expected Release AAB not generated at $RELEASE_AAB"
+            exit 1
+          fi
+          if [ "$HAS_SIGNING_CONFIG" = "true" ]; then
+            jarsigner -verify -strict "$RELEASE_AAB"
+          fi
+          ls -lh "$RELEASE_AAB"
 
       - name: Clean up temporary keystore
         if: always()
         run: rm -f android/release-keystore.jks
 
-      - name: Upload Play Store AAB Artifact
+      - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v6
         with:
-          name: vidmate-live-playstore-aab
-          path: android/app/build/outputs/bundle/release/*.aab
+          name: vidmate-live-debug-apk
+          path: android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
           retention-days: 14
 
-      - name: Upload Release APK Artifact
+      - name: Upload Signed Release APK Artifact
+        if: env.HAS_SIGNING_CONFIG == 'true'
         uses: actions/upload-artifact@v6
         with:
           name: vidmate-live-release-apk
           path: android/app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
           retention-days: 14
+
+      - name: Upload Release AAB Artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: vidmate-live-release-aab
+          path: android/app/build/outputs/bundle/release/*.aab
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Write Android Build Summary
+        if: always()
+        run: |
+          {
+            echo "## VidMate LIVE Android Build Summary"
+            echo "- **Application ID**: \`com.vidmate.live\`"
+            echo "- **Version Name**: \`${VIDMATE_VERSION_NAME:-1.0.0}\`"
+            echo "- **Version Code**: \`${VIDMATE_VERSION_CODE:-1}\`"
+            echo "- **Debug APK (\`vidmate-live-debug-apk\`)**: $([ -s android/app/build/outputs/apk/debug/app-debug.apk ] && echo 'PASSED' || echo 'FAILED')"
+            if [ "${HAS_SIGNING_CONFIG}" = "true" ]; then
+              echo "- **Release Signing**: PASSED (Signed with GitHub Secrets keystore)"
+              echo "- **Signed Release APK (\`vidmate-live-release-apk\`)**: $([ -s android/app/build/outputs/apk/release/app-release.apk ] && echo 'PASSED' || echo 'FAILED')"
+              echo "- **Signed Release AAB (\`vidmate-live-release-aab\`)**: $([ -s android/app/build/outputs/bundle/release/app-release.aab ] && echo 'PASSED' || echo 'FAILED')"
+            else
+              echo "- **Release Signing**: BLOCKED BY MISSING CONFIGURATION"
+              echo "- **Signed Release APK (\`vidmate-live-release-apk\`)**: SKIPPED (Signing secrets not set)"
+              echo "- **Release AAB (\`vidmate-live-release-aab\`)**: $([ -s android/app/build/outputs/bundle/release/app-release.aab ] && echo 'PASSED (UNSIGNED — add signing secrets for Play Store upload)' || echo 'FAILED')"
+              echo ""
+              echo "### Required GitHub Actions Secrets for Signed Play Store Releases"
+              echo "- \`ANDROID_KEYSTORE_BASE64\`"
+              echo "- \`ANDROID_KEYSTORE_PASSWORD\`"
+              echo "- \`ANDROID_KEY_ALIAS\`"
+              echo "- \`ANDROID_KEY_PASSWORD\`"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
