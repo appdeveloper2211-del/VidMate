@@ -1,12 +1,15 @@
 import { initializeApp, getApps, FirebaseApp } from 'firebase/app';
 import {
   browserLocalPersistence,
+  browserSessionPersistence,
   ConfirmationResult,
   createUserWithEmailAndPassword,
   FacebookAuthProvider,
   getAuth,
   GoogleAuthProvider,
+  indexedDBLocalPersistence,
   onAuthStateChanged,
+  onIdTokenChanged,
   RecaptchaVerifier,
   sendEmailVerification,
   sendPasswordResetEmail,
@@ -66,8 +69,42 @@ export const db: Firestore = firebaseConfig.firestoreDatabaseId
   : getFirestore(app);
 export const storage: FirebaseStorage = getStorage(app);
 
-// Persist auth sessions across reloads
-void setPersistence(auth, browserLocalPersistence).catch(() => {});
+const REMEMBER_ME_KEY = 'vm_remember_me';
+
+export function getRememberMePreference(): boolean {
+  if (typeof window === 'undefined') return true;
+  try {
+    const val = localStorage.getItem(REMEMBER_ME_KEY);
+    return val !== '0';
+  } catch {
+    return true;
+  }
+}
+
+export function saveRememberMePreference(rememberMe: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(REMEMBER_ME_KEY, rememberMe ? '1' : '0');
+  } catch {
+    // ignore storage quota
+  }
+}
+
+export async function setAuthPersistencePreference(rememberMe = getRememberMePreference()): Promise<void> {
+  saveRememberMePreference(rememberMe);
+  if (!rememberMe) {
+    await setPersistence(auth, browserSessionPersistence);
+    return;
+  }
+  try {
+    await setPersistence(auth, indexedDBLocalPersistence);
+  } catch {
+    await setPersistence(auth, browserLocalPersistence);
+  }
+}
+
+// Initialize persistence based on stored Remember Me preference (default: persistent local/IndexedDB)
+void setAuthPersistencePreference(getRememberMePreference()).catch(() => {});
 
 // Conditionally initialize App Check only when a reCAPTCHA site key is configured
 const appCheckSiteKey =
@@ -166,19 +203,24 @@ export function getFirebaseAuthErrorMessage(error: unknown): string {
       return 'Enter a valid phone number in international format (e.g. +923001234567).';
     case 'auth/invalid-verification-code':
       return 'The OTP verification code entered is invalid.';
+    case 'auth/user-token-expired':
+    case 'auth/requires-recent-login':
+      return 'Your session has expired. Please sign in again.';
     default:
       return error instanceof Error ? error.message : 'Authentication failed.';
   }
 }
 
-export async function signInWithGoogleFirebase(): Promise<User> {
+export async function signInWithGoogleFirebase(rememberMe = getRememberMePreference()): Promise<User> {
+  await setAuthPersistencePreference(rememberMe);
   const provider = new GoogleAuthProvider();
   provider.setCustomParameters({ prompt: 'select_account' });
   const cred = await signInWithPopup(auth, provider);
   return cred.user;
 }
 
-export async function signInWithFacebookFirebase(): Promise<User> {
+export async function signInWithFacebookFirebase(rememberMe = getRememberMePreference()): Promise<User> {
+  await setAuthPersistencePreference(rememberMe);
   const provider = new FacebookAuthProvider();
   const cred = await signInWithPopup(auth, provider);
   return cred.user;
@@ -187,8 +229,10 @@ export async function signInWithFacebookFirebase(): Promise<User> {
 export async function registerWithEmailFirebase(
   email: string,
   password: string,
-  displayName: string
+  displayName: string,
+  rememberMe = getRememberMePreference()
 ): Promise<{ user: User; verificationSent: boolean }> {
+  await setAuthPersistencePreference(rememberMe);
   const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
   if (displayName.trim()) {
     await updateProfile(cred.user, { displayName: displayName.trim() });
@@ -205,8 +249,10 @@ export async function registerWithEmailFirebase(
 
 export async function loginWithEmailFirebase(
   email: string,
-  password: string
+  password: string,
+  rememberMe = getRememberMePreference()
 ): Promise<User> {
+  await setAuthPersistencePreference(rememberMe);
   const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
   return cred.user;
 }
@@ -227,8 +273,10 @@ export function createPhoneRecaptcha(containerId: string): RecaptchaVerifier {
 
 export async function requestPhoneOtpFirebase(
   phoneNumber: string,
-  verifier: RecaptchaVerifier
+  verifier: RecaptchaVerifier,
+  rememberMe = getRememberMePreference()
 ): Promise<ConfirmationResult> {
+  await setAuthPersistencePreference(rememberMe);
   return signInWithPhoneNumber(auth, phoneNumber.trim(), verifier);
 }
 
@@ -236,8 +284,40 @@ export async function logoutFirebase(): Promise<void> {
   await signOut(auth);
 }
 
+export async function waitForAuthReady(): Promise<User | null> {
+  await auth.authStateReady();
+  return auth.currentUser;
+}
+
+export async function getFreshFirebaseIdToken(forceRefresh = false): Promise<string | null> {
+  const current = auth.currentUser;
+  if (!current) return null;
+  try {
+    return await current.getIdToken(forceRefresh);
+  } catch {
+    return null;
+  }
+}
+
 export function subscribeFirebaseAuth(cb: (user: User | null) => void): () => void {
   return onAuthStateChanged(auth, cb);
+}
+
+export function subscribeFirebaseIdToken(
+  cb: (user: User | null, idToken: string | null) => void
+): () => void {
+  return onIdTokenChanged(auth, async (user) => {
+    if (!user) {
+      cb(null, null);
+      return;
+    }
+    try {
+      const token = await user.getIdToken();
+      cb(user, token);
+    } catch {
+      cb(user, null);
+    }
+  });
 }
 
 export async function registerPushMessaging(

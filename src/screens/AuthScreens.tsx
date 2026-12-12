@@ -6,9 +6,11 @@ import { ScreenId } from '../types';
 import {
   createPhoneRecaptcha,
   getFirebaseAuthErrorMessage,
+  getRememberMePreference,
   loginWithEmailFirebase,
   registerWithEmailFirebase,
   requestPhoneOtpFirebase,
+  saveRememberMePreference,
   sendPasswordResetFirebase,
   sendVerificationEmailFirebase,
   signInWithFacebookFirebase,
@@ -79,6 +81,7 @@ export const RegisterScreen: React.FC<AuthProps> = ({ onNavigate, onAuthenticate
   const [contact, setContact] = useState('');
   const [password, setPassword] = useState('');
   const [otpCode, setOtpCode] = useState('');
+  const [rememberMe, setRememberMe] = useState<boolean>(() => getRememberMePreference());
   const [confirmationResult, setConfirmationResult] = useState<ConfirmationResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -95,12 +98,17 @@ export const RegisterScreen: React.FC<AuthProps> = ({ onNavigate, onAuthenticate
     };
   }, []);
 
+  const handleToggleRememberMe = (checked: boolean) => {
+    setRememberMe(checked);
+    saveRememberMePreference(checked);
+  };
+
   const handleGoogleSignIn = async () => {
     setErrorMsg(null);
     setInfoMsg(null);
     setLoading(true);
     try {
-      const fbUser = await signInWithGoogleFirebase();
+      const fbUser = await signInWithGoogleFirebase(rememberMe);
       onAuthenticated(fbUser.displayName || undefined, fbUser);
     } catch (err) {
       setErrorMsg(getFirebaseAuthErrorMessage(err));
@@ -114,7 +122,7 @@ export const RegisterScreen: React.FC<AuthProps> = ({ onNavigate, onAuthenticate
     setInfoMsg(null);
     setLoading(true);
     try {
-      const fbUser = await signInWithFacebookFirebase();
+      const fbUser = await signInWithFacebookFirebase(rememberMe);
       onAuthenticated(fbUser.displayName || undefined, fbUser);
     } catch (err) {
       setErrorMsg(getFirebaseAuthErrorMessage(err));
@@ -132,7 +140,8 @@ export const RegisterScreen: React.FC<AuthProps> = ({ onNavigate, onAuthenticate
       const { user, verificationSent } = await registerWithEmailFirebase(
         contact,
         password,
-        name.trim() || 'VidMate Creator'
+        name.trim() || 'VidMate Creator',
+        rememberMe
       );
       if (verificationSent) {
         setInfoMsg(`Verification email sent to ${contact}. Proceeding to your studio.`);
@@ -155,7 +164,7 @@ export const RegisterScreen: React.FC<AuthProps> = ({ onNavigate, onAuthenticate
         if (!recaptchaRef.current) {
           recaptchaRef.current = createPhoneRecaptcha('vm-register-recaptcha');
         }
-        const res = await requestPhoneOtpFirebase(contact, recaptchaRef.current);
+        const res = await requestPhoneOtpFirebase(contact, recaptchaRef.current, rememberMe);
         setConfirmationResult(res);
         setInfoMsg('OTP verification code sent via SMS.');
       } else {
@@ -256,6 +265,16 @@ export const RegisterScreen: React.FC<AuthProps> = ({ onNavigate, onAuthenticate
               <Mail className="w-4 h-4 text-zinc-900 shrink-0" />
               <span>Create with Email</span>
             </button>
+
+            <label className="flex items-center justify-center gap-2 pt-1 text-[11px] text-zinc-300 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={rememberMe}
+                onChange={(e) => handleToggleRememberMe(e.target.checked)}
+                className="w-3.5 h-3.5 rounded accent-[#E50914] cursor-pointer"
+              />
+              <span>Keep me signed in</span>
+            </label>
           </div>
         ) : mode === 'phone' ? (
           <form onSubmit={handlePhoneSubmit} className="flex flex-col gap-3">
@@ -299,6 +318,15 @@ export const RegisterScreen: React.FC<AuthProps> = ({ onNavigate, onAuthenticate
                 className="w-full h-11 rounded-full vm-input px-4 text-sm text-white placeholder:text-zinc-500 font-mono-num"
               />
             )}
+            <label className="flex items-center gap-2 px-1 text-[11px] text-zinc-300 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={rememberMe}
+                onChange={(e) => handleToggleRememberMe(e.target.checked)}
+                className="w-3.5 h-3.5 rounded accent-[#E50914] cursor-pointer"
+              />
+              <span>Keep me signed in</span>
+            </label>
             <button
               type="submit"
               disabled={loading}
@@ -350,6 +378,15 @@ export const RegisterScreen: React.FC<AuthProps> = ({ onNavigate, onAuthenticate
               placeholder="Create password (6+ chars)"
               className="w-full h-11 rounded-full vm-input px-4 text-sm text-white placeholder:text-zinc-500"
             />
+            <label className="flex items-center gap-2 px-1 text-[11px] text-zinc-300 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={rememberMe}
+                onChange={(e) => handleToggleRememberMe(e.target.checked)}
+                className="w-3.5 h-3.5 rounded accent-[#E50914] cursor-pointer"
+              />
+              <span>Keep me signed in</span>
+            </label>
             <button
               type="submit"
               disabled={loading}
@@ -380,14 +417,35 @@ export const LoginScreen: React.FC<AuthProps> = ({
   onAuthenticated,
   onLaunchSandboxTest,
 }) => {
+  const [authMode, setAuthMode] = useState<'email' | 'phone'>('email');
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
+  const [phoneInput, setPhoneInput] = useState('');
+  const [otpCode, setOtpCode] = useState('');
+  const [confirmationResult, setConfirmationResult] = useState<ConfirmationResult | null>(null);
+  const [rememberMe, setRememberMe] = useState<boolean>(() => getRememberMePreference());
   const [showPass, setShowPass] = useState(false);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
   const [needsVerificationUser, setNeedsVerificationUser] = useState<User | null>(null);
   const [sandboxOpen, setSandboxOpen] = useState(false);
+  const recaptchaRef = useRef<RecaptchaVerifier | null>(null);
+
+  useEffect(() => {
+    return () => {
+      try {
+        recaptchaRef.current?.clear();
+      } catch {
+        // ignore cleanup error
+      }
+    };
+  }, []);
+
+  const handleToggleRememberMe = (checked: boolean) => {
+    setRememberMe(checked);
+    saveRememberMePreference(checked);
+  };
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -395,12 +453,36 @@ export const LoginScreen: React.FC<AuthProps> = ({
     setInfoMsg(null);
     setLoading(true);
     try {
-      const fbUser = await loginWithEmailFirebase(identifier, password);
+      const fbUser = await loginWithEmailFirebase(identifier, password, rememberMe);
       if (!fbUser.emailVerified) {
         setNeedsVerificationUser(fbUser);
         setInfoMsg('Signed in. Please verify your email address for full creator privileges.');
       }
       onAuthenticated(fbUser.displayName || undefined, fbUser);
+    } catch (err) {
+      setErrorMsg(getFirebaseAuthErrorMessage(err));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handlePhoneLoginSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    setInfoMsg(null);
+    setLoading(true);
+    try {
+      if (!confirmationResult) {
+        if (!recaptchaRef.current) {
+          recaptchaRef.current = createPhoneRecaptcha('vm-login-recaptcha');
+        }
+        const res = await requestPhoneOtpFirebase(phoneInput, recaptchaRef.current, rememberMe);
+        setConfirmationResult(res);
+        setInfoMsg('OTP verification code sent via SMS.');
+      } else {
+        const cred = await confirmationResult.confirm(otpCode.trim());
+        onAuthenticated(cred.user.displayName || cred.user.phoneNumber || undefined, cred.user);
+      }
     } catch (err) {
       setErrorMsg(getFirebaseAuthErrorMessage(err));
     } finally {
@@ -431,7 +513,21 @@ export const LoginScreen: React.FC<AuthProps> = ({
     setInfoMsg(null);
     setLoading(true);
     try {
-      const fbUser = await signInWithGoogleFirebase();
+      const fbUser = await signInWithGoogleFirebase(rememberMe);
+      onAuthenticated(fbUser.displayName || undefined, fbUser);
+    } catch (err) {
+      setErrorMsg(getFirebaseAuthErrorMessage(err));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleFacebookLogin = async () => {
+    setErrorMsg(null);
+    setInfoMsg(null);
+    setLoading(true);
+    try {
+      const fbUser = await signInWithFacebookFirebase(rememberMe);
       onAuthenticated(fbUser.displayName || undefined, fbUser);
     } catch (err) {
       setErrorMsg(getFirebaseAuthErrorMessage(err));
@@ -453,6 +549,7 @@ export const LoginScreen: React.FC<AuthProps> = ({
   return (
     <div className="relative flex-1 flex flex-col justify-between px-6 py-7 overflow-y-auto no-scrollbar">
       <SilkBackdrop variant="auth" />
+      <div id="vm-login-recaptcha" />
 
       <div className="relative z-10 flex flex-col items-center pt-3">
         <VidMateLogo size="md" showLiveBadge />
@@ -460,105 +557,222 @@ export const LoginScreen: React.FC<AuthProps> = ({
           Welcome Back
         </h1>
         <p className="mt-1 text-xs text-zinc-400">
-          Sign in to go live & watch creators
+          Sign in to go live &amp; watch creators
         </p>
       </div>
 
-      <form onSubmit={handleLogin} className="relative z-10 flex flex-col gap-3.5 my-auto py-4">
-        {errorMsg && (
-          <div className="rounded-2xl bg-red-950/80 border border-red-500/60 px-3.5 py-2 flex items-start gap-2 text-[11px] text-red-200">
-            <AlertCircle className="w-4 h-4 text-[#FF4657] shrink-0 mt-0.5" />
-            <span>{errorMsg}</span>
-          </div>
-        )}
-        {infoMsg && (
-          <div className="rounded-2xl bg-emerald-950/80 border border-emerald-500/60 px-3.5 py-2 flex items-start gap-2 text-[11px] text-emerald-200">
-            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-            <div className="flex-1">
-              <span>{infoMsg}</span>
-              {needsVerificationUser && (
-                <button
-                  type="button"
-                  onClick={() => void handleResendVerification()}
-                  className="ml-2 underline font-bold text-[#FFE07D]"
-                >
-                  Resend verification
-                </button>
-              )}
-            </div>
-          </div>
-        )}
-
-        <div className="relative">
-          <Mail className="w-4 h-4 text-[#FF4657] absolute left-4 top-1/2 -translate-y-1/2" />
-          <input
-            type="email"
-            value={identifier}
-            onChange={(e) => setIdentifier(e.target.value)}
-            placeholder="Email address"
-            required
-            className="w-full h-11 rounded-full vm-input pl-11 pr-4 text-sm text-white placeholder:text-zinc-500"
-          />
-        </div>
-
-        <div className="relative">
-          <Lock className="w-4 h-4 text-[#FF4657] absolute left-4 top-1/2 -translate-y-1/2" />
-          <input
-            type={showPass ? 'text' : 'password'}
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            placeholder="Password"
-            required
-            className="w-full h-11 rounded-full vm-input pl-11 pr-11 text-sm text-white placeholder:text-zinc-500"
-          />
+      {authMode === 'phone' ? (
+        <form onSubmit={handlePhoneLoginSubmit} className="relative z-10 flex flex-col gap-3.5 my-auto py-4">
           <button
             type="button"
-            onClick={() => setShowPass(!showPass)}
-            aria-label={showPass ? 'Hide password' : 'Show password'}
-            className="absolute right-3.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-white"
+            onClick={() => {
+              setAuthMode('email');
+              setConfirmationResult(null);
+              setErrorMsg(null);
+            }}
+            className="self-start inline-flex items-center gap-1.5 text-xs text-zinc-300 hover:text-white"
           >
-            {showPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>Back to Email Login</span>
           </button>
-        </div>
 
-        <div className="flex items-center justify-between text-[11px] px-1">
-          <span className="text-zinc-400">Session Persistence Active</span>
+          {errorMsg && (
+            <div className="rounded-2xl bg-red-950/80 border border-red-500/60 px-3.5 py-2 flex items-start gap-2 text-[11px] text-red-200">
+              <AlertCircle className="w-4 h-4 text-[#FF4657] shrink-0 mt-0.5" />
+              <span>{errorMsg}</span>
+            </div>
+          )}
+          {infoMsg && (
+            <div className="rounded-2xl bg-emerald-950/80 border border-emerald-500/60 px-3.5 py-2 flex items-start gap-2 text-[11px] text-emerald-200">
+              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+              <span>{infoMsg}</span>
+            </div>
+          )}
+
+          <div className="relative">
+            <Phone className="w-4 h-4 text-[#FF4657] absolute left-4 top-1/2 -translate-y-1/2" />
+            <input
+              type="tel"
+              required
+              disabled={Boolean(confirmationResult)}
+              value={phoneInput}
+              onChange={(e) => setPhoneInput(e.target.value)}
+              placeholder="+923001234567"
+              className="w-full h-11 rounded-full vm-input pl-11 pr-4 text-sm text-white placeholder:text-zinc-500 disabled:opacity-60"
+            />
+          </div>
+
+          {confirmationResult && (
+            <input
+              type="text"
+              required
+              value={otpCode}
+              onChange={(e) => setOtpCode(e.target.value)}
+              placeholder="Enter 6-digit SMS OTP"
+              className="w-full h-11 rounded-full vm-input px-4 text-sm text-white placeholder:text-zinc-500 font-mono-num"
+            />
+          )}
+
+          <label className="flex items-center gap-2 px-1 text-[11px] text-zinc-300 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={rememberMe}
+              onChange={(e) => handleToggleRememberMe(e.target.checked)}
+              className="w-3.5 h-3.5 rounded accent-[#E50914] cursor-pointer"
+            />
+            <span>Keep me signed in</span>
+          </label>
+
+          <button
+            type="submit"
+            disabled={loading}
+            className="mt-1 w-full h-11 rounded-full vm-gloss-red font-bold text-sm text-white tracking-wide disabled:opacity-60"
+          >
+            {loading
+              ? 'Please wait...'
+              : confirmationResult
+              ? 'Verify OTP & Login'
+              : 'Send Phone OTP'}
+          </button>
+        </form>
+      ) : (
+        <form onSubmit={handleLogin} className="relative z-10 flex flex-col gap-3 my-auto py-4">
+          {errorMsg && (
+            <div className="rounded-2xl bg-red-950/80 border border-red-500/60 px-3.5 py-2 flex items-start gap-2 text-[11px] text-red-200">
+              <AlertCircle className="w-4 h-4 text-[#FF4657] shrink-0 mt-0.5" />
+              <span>{errorMsg}</span>
+            </div>
+          )}
+          {infoMsg && (
+            <div className="rounded-2xl bg-emerald-950/80 border border-emerald-500/60 px-3.5 py-2 flex items-start gap-2 text-[11px] text-emerald-200">
+              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+              <div className="flex-1">
+                <span>{infoMsg}</span>
+                {needsVerificationUser && (
+                  <button
+                    type="button"
+                    onClick={() => void handleResendVerification()}
+                    className="ml-2 underline font-bold text-[#FFE07D]"
+                  >
+                    Resend verification
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          <div className="relative">
+            <Mail className="w-4 h-4 text-[#FF4657] absolute left-4 top-1/2 -translate-y-1/2" />
+            <input
+              type="email"
+              value={identifier}
+              onChange={(e) => setIdentifier(e.target.value)}
+              placeholder="Email address"
+              required
+              className="w-full h-11 rounded-full vm-input pl-11 pr-4 text-sm text-white placeholder:text-zinc-500"
+            />
+          </div>
+
+          <div className="relative">
+            <Lock className="w-4 h-4 text-[#FF4657] absolute left-4 top-1/2 -translate-y-1/2" />
+            <input
+              type={showPass ? 'text' : 'password'}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="Password"
+              required
+              className="w-full h-11 rounded-full vm-input pl-11 pr-11 text-sm text-white placeholder:text-zinc-500"
+            />
+            <button
+              type="button"
+              onClick={() => setShowPass(!showPass)}
+              aria-label={showPass ? 'Hide password' : 'Show password'}
+              className="absolute right-3.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-white"
+            >
+              {showPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+            </button>
+          </div>
+
+          <div className="flex items-center justify-between text-[11px] px-1">
+            <label className="inline-flex items-center gap-2 text-zinc-300 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={rememberMe}
+                onChange={(e) => handleToggleRememberMe(e.target.checked)}
+                className="w-3.5 h-3.5 rounded accent-[#E50914] cursor-pointer"
+              />
+              <span>Keep me signed in</span>
+            </label>
+            <button
+              type="button"
+              disabled={loading}
+              onClick={() => void handleForgotPassword()}
+              className="text-[#F5B82E] hover:underline font-medium"
+            >
+              Forgot password?
+            </button>
+          </div>
+
+          <button
+            type="submit"
+            disabled={loading}
+            className="mt-1 w-full h-11 rounded-full vm-gloss-red font-bold text-sm text-white tracking-wide disabled:opacity-60"
+          >
+            {loading ? 'Signing In...' : 'Login'}
+          </button>
+
+          <div className="flex items-center gap-3 my-0.5">
+            <div className="h-px flex-1 bg-white/15" />
+            <span className="text-[11px] text-zinc-400">or</span>
+            <div className="h-px flex-1 bg-white/15" />
+          </div>
+
           <button
             type="button"
             disabled={loading}
-            onClick={() => void handleForgotPassword()}
-            className="text-[#F5B82E] hover:underline font-medium"
+            onClick={() => void handleGoogleLogin()}
+            className="w-full h-10 rounded-full vm-gloss-silver flex items-center justify-center gap-2.5 text-xs font-semibold disabled:opacity-60"
           >
-            Forgot password?
+            <svg viewBox="0 0 24 24" className="w-4 h-4 shrink-0">
+              <path fill="#EA4335" d="M12 10.2v3.9h5.4c-.2 1.3-1.5 3.8-5.4 3.8-3.3 0-6-2.7-6-6s2.7-6 6-6c1.9 0 3.1.8 3.8 1.5l2.6-2.5C16.8 3.4 14.6 2.5 12 2.5 6.8 2.5 2.5 6.8 2.5 12s4.3 9.5 9.5 9.5c5.5 0 9.1-3.8 9.1-9.2 0-.6-.1-1.1-.2-1.6H12z" />
+            </svg>
+            <span>Continue with Google</span>
           </button>
-        </div>
 
-        <button
-          type="submit"
-          disabled={loading}
-          className="mt-1 w-full h-11 rounded-full vm-gloss-red font-bold text-sm text-white tracking-wide disabled:opacity-60"
-        >
-          {loading ? 'Signing In...' : 'Login'}
-        </button>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              disabled={loading}
+              onClick={() => void handleFacebookLogin()}
+              className="h-9 rounded-full vm-gloss-silver flex items-center justify-center gap-1.5 text-[11px] font-semibold disabled:opacity-60"
+            >
+              <svg viewBox="0 0 24 24" className="w-3.5 h-3.5 shrink-0">
+                <circle cx="12" cy="12" r="10" fill="#1877F2" />
+                <path
+                  fill="#FFFFFF"
+                  d="M13.5 19v-6.2h2.1l.3-2.4h-2.4V8.9c0-.7.2-1.2 1.2-1.2h1.3V5.5c-.2 0-1-.1-1.9-.1-1.9 0-3.2 1.1-3.2 3.3v1.7H8.8v2.4h2.1V19h2.6z"
+                />
+              </svg>
+              <span>Facebook</span>
+            </button>
 
-        <div className="flex items-center gap-3 my-1">
-          <div className="h-px flex-1 bg-white/15" />
-          <span className="text-[11px] text-zinc-400">or</span>
-          <div className="h-px flex-1 bg-white/15" />
-        </div>
-
-        <button
-          type="button"
-          disabled={loading}
-          onClick={() => void handleGoogleLogin()}
-          className="w-full h-10 rounded-full vm-gloss-silver flex items-center justify-center gap-2.5 text-xs font-semibold disabled:opacity-60"
-        >
-          <svg viewBox="0 0 24 24" className="w-4 h-4 shrink-0">
-            <path fill="#EA4335" d="M12 10.2v3.9h5.4c-.2 1.3-1.5 3.8-5.4 3.8-3.3 0-6-2.7-6-6s2.7-6 6-6c1.9 0 3.1.8 3.8 1.5l2.6-2.5C16.8 3.4 14.6 2.5 12 2.5 6.8 2.5 2.5 6.8 2.5 12s4.3 9.5 9.5 9.5c5.5 0 9.1-3.8 9.1-9.2 0-.6-.1-1.1-.2-1.6H12z" />
-          </svg>
-          <span>Continue with Google</span>
-        </button>
-      </form>
+            <button
+              type="button"
+              disabled={loading}
+              onClick={() => {
+                setErrorMsg(null);
+                setInfoMsg(null);
+                setConfirmationResult(null);
+                setAuthMode('phone');
+              }}
+              className="h-9 rounded-full vm-gloss-silver flex items-center justify-center gap-1.5 text-[11px] font-semibold disabled:opacity-60"
+            >
+              <Phone className="w-3.5 h-3.5 text-zinc-900 shrink-0" />
+              <span>Phone OTP</span>
+            </button>
+          </div>
+        </form>
+      )}
 
       <div className="relative z-10 text-center text-xs text-zinc-400 pb-2 space-y-2">
         <div>

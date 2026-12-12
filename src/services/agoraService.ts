@@ -847,8 +847,9 @@ class VidMateAgoraController {
     }
 
     if (!tokenRes.ok) {
+      const tokenErr = tokenRes as Extract<typeof tokenRes, { ok: false }>;
       let permissionDenied = false;
-      let micError = tokenRes.error;
+      let micError = tokenErr.error;
       if (this.roomCanSpeak) {
         const nativeMic = await this.startRoomNativeMicCapture();
         if (mySeq !== this.roomJoinSeq) {
@@ -861,7 +862,7 @@ class VidMateAgoraController {
         }
       }
       return emit({
-        status: tokenRes.unconfigured ? 'unconfigured' : 'error',
+        status: tokenErr.unconfigured ? 'unconfigured' : 'error',
         permissionDenied,
         errorMessage: micError,
       });
@@ -1084,9 +1085,10 @@ class VidMateAgoraController {
     });
 
     if (mySeq !== this.roomJoinSeq || !tokenRes.ok || tokenRes.role !== 'publisher') {
+      const tokenErr = tokenRes as Extract<typeof tokenRes, { ok: false }>;
       return {
         ok: false,
-        error: tokenRes.ok ? 'Role upgrade declined' : tokenRes.error,
+        error: tokenRes.ok ? 'Role upgrade declined' : tokenErr.error,
       };
     }
 
@@ -1358,6 +1360,7 @@ class VidMateAgoraController {
     }
 
     if (!tokenRes.ok) {
+      const tokenErr = tokenRes as Extract<typeof tokenRes, { ok: false }>;
       if (params.canPublish) {
         const [preview, micPreview] = await Promise.all([
           this.startNativeCameraPreview(),
@@ -1375,17 +1378,17 @@ class VidMateAgoraController {
           this.liveMicEnabled = false;
         }
         return emit({
-          status: tokenRes.unconfigured ? 'unconfigured' : 'error',
+          status: tokenErr.unconfigured ? 'unconfigured' : 'error',
           localPreviewActive: preview.ok,
           cameraOn: this.liveCameraOn,
           micMuted: !this.liveMicEnabled,
           permissionDenied: preview.permissionDenied || micPreview.permissionDenied,
-          errorMessage: preview.error || micPreview.error || tokenRes.error,
+          errorMessage: preview.error || micPreview.error || tokenErr.error,
         });
       }
       return emit({
-        status: tokenRes.unconfigured ? 'unconfigured' : 'error',
-        errorMessage: tokenRes.error,
+        status: tokenErr.unconfigured ? 'unconfigured' : 'error',
+        errorMessage: tokenErr.error,
       });
     }
 

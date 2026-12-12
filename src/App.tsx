@@ -61,9 +61,12 @@ import {
 } from './screens/CommerceAndSettingsScreens';
 import { GamesScreen } from './screens/GamesScreen';
 import {
+  getFreshFirebaseIdToken,
+  logoutFirebase,
   registerPushMessaging,
-  subscribeFirebaseAuth,
+  subscribeFirebaseIdToken,
   testFirestoreConnection,
+  waitForAuthReady,
 } from './services/firebaseClient';
 import {
   fetchRecentVideosFromFirestore,
@@ -83,6 +86,7 @@ import {
   leaveLiveStreamApi,
   leaveRoomApi,
   publishVideoApi,
+  registerFirebaseTokenProvider,
   seedDevSandboxApi,
   ServerUserProfile,
   setFirebaseIdToken,
@@ -314,6 +318,18 @@ function VidMateAppContent() {
     email: string | null;
   } | null>(null);
 
+  // Persistent Auth & Startup Hydration Tracking
+  const [authResolved, setAuthResolved] = useState(false);
+  const [splashDone, setSplashDone] = useState(false);
+  const [hasAuthenticatedSession, setHasAuthenticatedSession] = useState(false);
+  const wasFirebaseSignedInRef = React.useRef(false);
+  const hydratedUidRef = React.useRef<string | null>(null);
+  const isSandboxRef = React.useRef(false);
+
+  useEffect(() => {
+    isSandboxRef.current = isSandboxSession;
+  }, [isSandboxSession]);
+
   useEffect(() => {
     if (isSandboxSession) return;
     try {
@@ -333,56 +349,105 @@ function VidMateAppContent() {
     }
   }, [user, isSandboxSession]);
 
+  const resetLocalSessionState = React.useCallback(() => {
+    const freshLocal = createLocalUserProfile();
+    hydratedUidRef.current = null;
+    clearBackendSessionToken();
+    setFirebaseIdToken(null);
+    setIsSandboxSession(false);
+    setActiveAccountEmail(null);
+    setHasAuthenticatedSession(false);
+    setViewingProfileId(null);
+    setInitialInboxThreadId(null);
+    setMinimizedSession(null);
+    setUser(freshLocal);
+    setCoins(0);
+    setThreads(INITIAL_THREADS);
+    setTransactions(INITIAL_TRANSACTIONS);
+    setNotifications(INITIAL_NOTIFICATIONS);
+    try {
+      localStorage.removeItem('vm_user_v2');
+      localStorage.removeItem('vm_coins_v2');
+      localStorage.removeItem('vm_last_auth_uid');
+    } catch {
+      // ignore storage error
+    }
+    return freshLocal;
+  }, []);
+
   useEffect(() => {
+    registerFirebaseTokenProvider(getFreshFirebaseIdToken);
     void testFirestoreConnection();
 
-    // Hydrate backend session, own saved profile, sandbox list & server videos immediately
-    void (async () => {
-      await createBackendSession({
-        userId: user.id,
-        username: user.name,
-        avatar: user.avatar,
-        role: 'VIEWER',
-      }).catch(() => {});
+    let cancelled = false;
 
-      const [ownSrvProfile, serverVideos, serverThreads, sandboxData] = await Promise.all([
-        fetchOwnProfileApi().catch(() => null),
+    const hydratePublicFeedAndSandbox = async () => {
+      const [serverVideos, sandboxData] = await Promise.all([
         fetchServerVideosApi(),
-        fetchInboxThreadsApi(),
         fetchDevSandboxApi(),
       ]);
-
-      if (ownSrvProfile && !ownSrvProfile.isTestSandbox) {
-        setUser((prev) => mergeServerProfile(prev, ownSrvProfile));
-      }
+      if (cancelled) return;
       if (serverVideos.length > 0) {
         setVideos(serverVideos);
-      }
-      if (serverThreads.length > 0) {
-        setThreads(serverThreads);
       }
       if (sandboxData.accounts.length > 0) {
         setSandboxAccounts(sandboxData.accounts);
       }
-    })();
+    };
 
-    const unsub = subscribeFirebaseAuth(async (fbUser) => {
-      if (!fbUser) {
-        setFirebaseIdToken(null);
-        setActiveAccountEmail(null);
+    const hydrateAuthenticatedFirebaseUser = async (
+      fbUser: NonNullable<Awaited<ReturnType<typeof waitForAuthReady>>>,
+      freshIdToken: string | null
+    ) => {
+      setFirebaseIdToken(freshIdToken);
+      wasFirebaseSignedInRef.current = true;
+      setHasAuthenticatedSession(true);
+      setIsSandboxSession(false);
+      setActiveAccountEmail(fbUser.email || null);
+
+      const isTokenRefreshOnly = hydratedUidRef.current === fbUser.uid;
+      if (isTokenRefreshOnly) {
+        // Silent Firebase ID token refresh: sync backend session silently without resetting active UI state
+        await createBackendSession({
+          userId: fbUser.uid,
+          username: fbUser.displayName || undefined,
+          avatar: fbUser.photoURL || undefined,
+          role: 'VIEWER',
+        }).catch(() => null);
         return;
       }
+
+      let previousAuthUid: string | null = null;
       try {
-        const idToken = await fbUser.getIdToken();
-        setFirebaseIdToken(idToken);
+        previousAuthUid = localStorage.getItem('vm_last_auth_uid');
       } catch {
-        setFirebaseIdToken(null);
+        previousAuthUid = null;
       }
+
+      const switchedAccount = Boolean(previousAuthUid && previousAuthUid !== fbUser.uid);
+      if (switchedAccount) {
+        setThreads(INITIAL_THREADS);
+        setTransactions(INITIAL_TRANSACTIONS);
+        setNotifications(INITIAL_NOTIFICATIONS);
+        setMinimizedSession(null);
+        setViewingProfileId(null);
+        setInitialInboxThreadId(null);
+        try {
+          localStorage.removeItem('vm_user_v2');
+        } catch {
+          // ignore
+        }
+      }
+
+      try {
+        localStorage.setItem('vm_last_auth_uid', fbUser.uid);
+      } catch {
+        // ignore
+      }
+      hydratedUidRef.current = fbUser.uid;
 
       const fbEmail = (fbUser.email || '').trim().toLowerCase();
       const isDevTestUser = fbEmail === TEST_ACCOUNT_EMAIL;
-      setIsSandboxSession(false);
-      setActiveAccountEmail(fbUser.email || null);
 
       const sessionData = await createBackendSession({
         userId: fbUser.uid,
@@ -391,23 +456,40 @@ function VidMateAppContent() {
         role: 'VIEWER',
       }).catch(() => null);
 
-      const [ownSrvProfile, fsProfile, walletData] = await Promise.all([
+      const [ownSrvProfile, fsProfile, walletData, serverThreads] = await Promise.all([
         fetchOwnProfileApi().catch(() => null),
         fetchUserProfileFromFirestore(fbUser.uid).catch(() => null),
         fetchWalletApi().catch(() => null),
+        fetchInboxThreadsApi().catch(() => []),
       ]);
 
+      if (cancelled) return;
+
+      if (serverThreads.length > 0) {
+        setThreads(serverThreads);
+      }
+
       setUser((prev) => {
-        // Use Firebase UID as authoritative profile id so backend PUT /api/profile/:id passes ownership
-        let merged: UserProfile = {
-          ...prev,
-          uid: fbUser.uid,
-          id: fbUser.uid,
-        };
-        if (fbUser.displayName && (!prev.name || prev.name === EMPTY_USER_PROFILE.name)) {
+        const baseProfile: UserProfile = switchedAccount
+          ? {
+              ...EMPTY_USER_PROFILE,
+              id: fbUser.uid,
+              uid: fbUser.uid,
+              name: fbUser.displayName || 'VidMate Creator',
+              handle: `@user_${fbUser.uid.slice(-5)}`,
+              avatar: fbUser.photoURL || DEFAULT_AVATAR_SVG,
+            }
+          : {
+              ...prev,
+              uid: fbUser.uid,
+              id: fbUser.uid,
+            };
+
+        let merged: UserProfile = { ...baseProfile };
+        if (fbUser.displayName && (!merged.name || merged.name === EMPTY_USER_PROFILE.name)) {
           merged.name = fbUser.displayName;
         }
-        if (fbUser.photoURL && (!prev.avatar || prev.avatar === DEFAULT_AVATAR_SVG)) {
+        if (fbUser.photoURL && (!merged.avatar || merged.avatar === DEFAULT_AVATAR_SVG)) {
           merged.avatar = fbUser.photoURL;
         }
         if (sessionData?.profile) {
@@ -440,6 +522,7 @@ function VidMateAppContent() {
         }
         return merged;
       });
+
       const userCoinKey = `vm_coins_v2_${fbUser.uid}`;
       const seededKey = `vm_test_coins_seeded_${fbUser.uid}`;
       let savedUserCoins = 0;
@@ -478,7 +561,7 @@ function VidMateAppContent() {
       }
 
       const recent = await fetchRecentVideosFromFirestore();
-      if (recent.length > 0) {
+      if (!cancelled && recent.length > 0) {
         setVideos((prev) => {
           const existingIds = new Set(prev.map((v) => v.id));
           const merged = recent.filter((r) => !existingIds.has(r.id));
@@ -502,10 +585,80 @@ function VidMateAppContent() {
       if (fcmToken) {
         void saveFcmTokenToFirestore(fcmToken);
       }
+    };
+
+    void (async () => {
+      const restoredUser = await waitForAuthReady().catch(() => null);
+      if (cancelled) return;
+
+      if (!restoredUser) {
+        let hadPriorAuthUid = false;
+        try {
+          hadPriorAuthUid = Boolean(localStorage.getItem('vm_last_auth_uid'));
+        } catch {
+          hadPriorAuthUid = false;
+        }
+        const activeLocalUser = hadPriorAuthUid ? resetLocalSessionState() : user;
+        await createBackendSession({
+          userId: activeLocalUser.id,
+          username: activeLocalUser.name,
+          avatar: activeLocalUser.avatar,
+          role: 'VIEWER',
+        }).catch(() => {});
+        setHasAuthenticatedSession(false);
+        setAuthResolved(true);
+      } else {
+        const freshToken = await restoredUser.getIdToken().catch(() => null);
+        await hydrateAuthenticatedFirebaseUser(restoredUser, freshToken);
+        if (!cancelled) {
+          setAuthResolved(true);
+        }
+      }
+
+      await hydratePublicFeedAndSandbox();
+    })();
+
+    const unsub = subscribeFirebaseIdToken(async (fbUser, freshIdToken) => {
+      if (cancelled) return;
+      if (!fbUser) {
+        setFirebaseIdToken(null);
+        setActiveAccountEmail(null);
+        setHasAuthenticatedSession(false);
+
+        if (wasFirebaseSignedInRef.current && !isSandboxRef.current) {
+          wasFirebaseSignedInRef.current = false;
+          void agoraService.leaveAudioRoom().catch(() => {});
+          void agoraService.leaveVideoLive().catch(() => {});
+          resetLocalSessionState();
+          setScreen((curr) => (curr === 'register' || curr === 'splash' ? curr : 'login'));
+        }
+        setAuthResolved(true);
+        return;
+      }
+
+      await hydrateAuthenticatedFirebaseUser(fbUser, freshIdToken);
+      if (!cancelled) {
+        setAuthResolved(true);
+      }
     });
 
-    return () => unsub();
-  }, []);
+    return () => {
+      cancelled = true;
+      registerFirebaseTokenProvider(null);
+      unsub();
+    };
+  }, [resetLocalSessionState]);
+
+  useEffect(() => {
+    if (!authResolved) return;
+    if (screen === 'splash' && splashDone) {
+      setScreen(hasAuthenticatedSession ? 'home' : 'register');
+      return;
+    }
+    if (hasAuthenticatedSession && !isSandboxSession && (screen === 'login' || screen === 'register')) {
+      setScreen('home');
+    }
+  }, [authResolved, splashDone, hasAuthenticatedSession, isSandboxSession, screen]);
 
   useEffect(() => {
     if (screen !== 'live' && screen !== 'rooms') {
@@ -939,18 +1092,26 @@ function VidMateAppContent() {
   const renderActiveScreen = () => {
     switch (screen) {
       case 'splash':
-        return <SplashScreen onDone={() => setScreen('register')} />;
+        return <SplashScreen onDone={() => setSplashDone(true)} />;
       case 'register':
         return (
           <RegisterScreen
             onNavigate={navigateTopLevel}
-            onAuthenticated={async (name) => {
-              const updatedName = name?.trim() || user.name;
-              setUser((u) => ({ ...u, name: updatedName }));
+            onAuthenticated={async (name, fbUser) => {
+              const targetId = fbUser?.uid || user.uid || user.id;
+              const updatedName = name?.trim() || fbUser?.displayName || user.name;
+              const idToken = fbUser ? await fbUser.getIdToken().catch(() => null) : null;
+              if (idToken) setFirebaseIdToken(idToken);
+              setUser((u) => ({
+                ...u,
+                id: targetId,
+                uid: fbUser?.uid || u.uid,
+                name: updatedName,
+              }));
               await createBackendSession({
-                userId: user.id,
+                userId: targetId,
                 username: updatedName,
-                avatar: user.avatar,
+                avatar: fbUser?.photoURL || user.avatar,
                 role: 'VIEWER',
               }).catch(() => {});
               setScreen('home');
@@ -963,6 +1124,8 @@ function VidMateAppContent() {
             onNavigate={navigateTopLevel}
             onAuthenticated={async (_name, fbUser) => {
               const targetId = fbUser?.uid || user.uid || user.id;
+              const idToken = fbUser ? await fbUser.getIdToken().catch(() => null) : null;
+              if (idToken) setFirebaseIdToken(idToken);
               await createBackendSession({
                 userId: targetId,
                 username: fbUser?.displayName || user.name,
@@ -1164,14 +1327,12 @@ function VidMateAppContent() {
           <SettingsScreen
             onNavigate={navigateTopLevel}
             onLogout={() => {
+              wasFirebaseSignedInRef.current = false;
               void handleCloseMinimized();
               void agoraService.leaveAudioRoom().catch(() => {});
               void agoraService.leaveVideoLive().catch(() => {});
-              clearBackendSessionToken();
-              setIsSandboxSession(false);
-              setActiveAccountEmail(null);
-              setUser((u) => ({ ...u, uid: undefined }));
-              setCoins(0);
+              void logoutFirebase().catch(() => {});
+              resetLocalSessionState();
               setScreen('login');
             }}
           />

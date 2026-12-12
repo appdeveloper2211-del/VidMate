@@ -32,6 +32,7 @@ const BACKEND_BASE = (import.meta.env.VITE_BACKEND_URL || '').replace(/\/$/, '')
 
 let activeBearerToken: string | null = null;
 let firebaseIdToken: string | null = null;
+let tokenProvider: ((forceRefresh?: boolean) => Promise<string | null>) | null = null;
 
 export function apiUrl(path: string): string {
   return `${BACKEND_BASE}${path}`;
@@ -41,6 +42,12 @@ export function setFirebaseIdToken(token: string | null) {
   firebaseIdToken = token;
 }
 
+export function registerFirebaseTokenProvider(
+  provider: ((forceRefresh?: boolean) => Promise<string | null>) | null
+) {
+  tokenProvider = provider;
+}
+
 export function getAuthHeader(): string | null {
   if (activeBearerToken) return `Bearer ${activeBearerToken}`;
   if (firebaseIdToken) return `Bearer ${firebaseIdToken}`;
@@ -48,8 +55,15 @@ export function getAuthHeader(): string | null {
 }
 
 async function ensureAuthHeader(): Promise<string | null> {
-  const existing = getAuthHeader();
-  if (existing) return existing;
+  if (activeBearerToken) return `Bearer ${activeBearerToken}`;
+  if (firebaseIdToken) return `Bearer ${firebaseIdToken}`;
+  if (tokenProvider) {
+    const fresh = await tokenProvider(false).catch(() => null);
+    if (fresh) {
+      firebaseIdToken = fresh;
+      return `Bearer ${fresh}`;
+    }
+  }
   return null;
 }
 
@@ -69,6 +83,7 @@ export async function fetchBackendHealth(): Promise<{
 
 export function clearBackendSessionToken() {
   activeBearerToken = null;
+  firebaseIdToken = null;
 }
 
 export async function createBackendSession(params: {
