@@ -1,0 +1,94 @@
+name: VidMate LIVE Android Play Store Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version_name:
+        description: 'Play Store versionName (e.g. 1.0.0)'
+        required: false
+        default: '1.0.0'
+      version_code:
+        description: 'Play Store integer versionCode (increment for each upload)'
+        required: false
+        default: '1'
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  build-android-release:
+    name: Build Play Store AAB & Release APK
+    runs-on: ubuntu-latest
+    env:
+      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Install npm dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Build production web bundle
+        env:
+          VITE_BACKEND_URL: ${{ secrets.VITE_BACKEND_URL }}
+        run: npm run build
+
+      - name: Sync Capacitor Android project
+        run: npx cap sync android
+
+      - name: Decode Play Store signing keystore (if configured)
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASS" ]; then
+            echo "$KEYSTORE_B64" | base64 --decode > android/release-keystore.jks
+            echo "ANDROID_KEYSTORE_PATH=$GITHUB_WORKSPACE/android/release-keystore.jks" >> "$GITHUB_ENV"
+            echo "ANDROID_KEYSTORE_PASSWORD=$KEYSTORE_PASS" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_PASSWORD=$KEY_PASS" >> "$GITHUB_ENV"
+            echo "Play Store release signing enabled."
+          else
+            echo "WARNING: ANDROID_KEYSTORE_* secrets not set; building unsigned release APK/AAB."
+          fi
+
+      - name: Build Play Store AAB & Release APK
+        env:
+          VIDMATE_VERSION_NAME: ${{ github.event.inputs.version_name || '1.0.0' }}
+          VIDMATE_VERSION_CODE: ${{ github.event.inputs.version_code || github.run_number || '1' }}
+        run: |
+          chmod +x android/gradlew
+          cd android
+          ./gradlew bundleRelease assembleRelease --no-daemon
+
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -f android/release-keystore.jks
+
+      - name: Upload Play Store AAB Artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: vidmate-live-playstore-aab
+          path: android/app/build/outputs/bundle/release/*.aab
+          retention-days: 14
+
+      - name: Upload Release APK Artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: vidmate-live-release-apk
+          path: android/app/build/outputs/apk/release/*.apk
+          retention-days: 14
