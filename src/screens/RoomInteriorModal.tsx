@@ -67,6 +67,7 @@ import {
   joinRoomApi,
   leaveRoomApi,
   searchRegisteredUsersApi,
+  sendBeaconEndRoom,
   sendBeaconLeaveRoom,
   ServerRoom,
   ServerUserProfile,
@@ -76,7 +77,10 @@ import { agoraService, RtcStatusSnapshot } from '../services/agoraService';
 import { toAgoraUid } from '../utils/agoraUid';
 import { auth } from '../services/firebaseClient';
 import {
+  cleanupOwnStaleSessionsFirestore,
+  submitReportToFirestore,
   toggleFollowInFirestore,
+  touchRoomFirestore,
   updateRoomFirestore,
   uploadRoomBackgroundAsset,
 } from '../services/firebaseDataService';
@@ -448,8 +452,18 @@ export const RoomInteriorView: React.FC<RoomInteriorProps> = ({
     };
     void init();
 
+    const fsKeepaliveTimer = isSelfHost
+      ? setInterval(() => {
+          void touchRoomFirestore(room.id);
+        }, 120000)
+      : null;
+
     const onPageHide = () => {
-      if (!isSelfHost && !minimizingRef.current) {
+      if (minimizingRef.current) return;
+      if (isSelfHost) {
+        sendBeaconEndRoom(room.id);
+        void updateRoomFirestore(room.id, { status: 'closed' });
+      } else {
         sendBeaconLeaveRoom(room.id);
       }
     };
@@ -459,6 +473,7 @@ export const RoomInteriorView: React.FC<RoomInteriorProps> = ({
     return () => {
       active = false;
       setRoomRtcReady(false);
+      if (fsKeepaliveTimer) clearInterval(fsKeepaliveTimer);
       window.removeEventListener('pagehide', onPageHide);
       window.removeEventListener('beforeunload', onPageHide);
       if (!minimizingRef.current) {
@@ -624,10 +639,17 @@ export const RoomInteriorView: React.FC<RoomInteriorProps> = ({
     }
     setIsPlayingMusic(false);
     const res = await endRoomApi(room.id);
-    if (!res.ok && res.error) {
-      notify(res.error);
+    if (!res.ok && res.status !== 404) {
+      if (res.error) notify(res.error);
+      return;
     }
-    void updateRoomFirestore(room.id, { status: 'closed' });
+    await Promise.all([
+      updateRoomFirestore(room.id, { status: 'closed' }),
+      cleanupOwnStaleSessionsFirestore(user.uid || user.id, {
+        cleanLive: false,
+        cleanRooms: true,
+      }),
+    ]);
     await agoraService.leaveAudioRoom();
     setShowEndConfirm(false);
     onExit('ended');

@@ -362,15 +362,29 @@ export async function requestAgoraRtcToken(params: {
 // ==========================================
 // VIDEO LIVE API
 // ==========================================
-export async function fetchActiveLiveStreams(): Promise<ServerLiveStream[]> {
+export async function fetchActiveLiveStreamsMeta(): Promise<{
+  streams: ServerLiveStream[];
+  endedIds: string[];
+}> {
   try {
     const res = await fetch(apiUrl('/api/live/streams'));
-    if (!res.ok) return [];
-    const data = await safeParseJson<{ streams?: ServerLiveStream[] }>(res);
-    return Array.isArray(data?.streams) ? data.streams : [];
+    if (!res.ok) return { streams: [], endedIds: [] };
+    const data = await safeParseJson<{
+      streams?: ServerLiveStream[];
+      endedIds?: string[];
+    }>(res);
+    return {
+      streams: Array.isArray(data?.streams) ? data.streams : [],
+      endedIds: Array.isArray(data?.endedIds) ? data.endedIds : [],
+    };
   } catch {
-    return [];
+    return { streams: [], endedIds: [] };
   }
+}
+
+export async function fetchActiveLiveStreams(): Promise<ServerLiveStream[]> {
+  const { streams } = await fetchActiveLiveStreamsMeta();
+  return streams;
 }
 
 export async function createOwnLiveStream(
@@ -480,14 +494,34 @@ export function sendBeaconLeaveLive(streamId: string): void {
   }
 }
 
-export async function endLiveStreamApi(streamId: string): Promise<{ ok: boolean; error?: string }> {
+export function sendBeaconEndLive(streamId: string): void {
+  const token = getRawAuthToken();
+  if (!token || typeof fetch === 'undefined') return;
+  try {
+    void fetch(apiUrl(`/api/live/streams/${encodeURIComponent(streamId)}/end`), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ hostEnd: true }),
+      keepalive: true,
+    }).catch(() => {});
+  } catch {
+    // ignore unload errors
+  }
+}
+
+export async function endLiveStreamApi(
+  streamId: string
+): Promise<{ ok: boolean; status?: number; error?: string }> {
   const authHeader = await ensureAuthHeader();
-  if (!authHeader) return { ok: false, error: 'Unauthorized' };
+  if (!authHeader) return { ok: false, status: 401, error: 'Unauthorized' };
   const res = await authFetch(`/api/live/streams/${encodeURIComponent(streamId)}/end`, {
     method: 'POST',
   });
   const data = (await safeParseJson<{ error?: string }>(res)) || {};
-  return { ok: res.ok, error: data.error };
+  return { ok: res.ok, status: res.status, error: data.error };
 }
 
 export async function dispatchLiveAction(
@@ -515,15 +549,29 @@ export async function dispatchLiveAction(
 // ==========================================
 // PARTY ROOMS API
 // ==========================================
-export async function fetchActiveRoomsApi(): Promise<ServerRoom[]> {
+export async function fetchActiveRoomsMeta(): Promise<{
+  rooms: ServerRoom[];
+  closedIds: string[];
+}> {
   try {
     const res = await fetch(apiUrl('/api/rooms'));
-    if (!res.ok) return [];
-    const data = await safeParseJson<{ rooms?: ServerRoom[] }>(res);
-    return Array.isArray(data?.rooms) ? data.rooms : [];
+    if (!res.ok) return { rooms: [], closedIds: [] };
+    const data = await safeParseJson<{
+      rooms?: ServerRoom[];
+      closedIds?: string[];
+    }>(res);
+    return {
+      rooms: Array.isArray(data?.rooms) ? data.rooms : [],
+      closedIds: Array.isArray(data?.closedIds) ? data.closedIds : [],
+    };
   } catch {
-    return [];
+    return { rooms: [], closedIds: [] };
   }
+}
+
+export async function fetchActiveRoomsApi(): Promise<ServerRoom[]> {
+  const { rooms } = await fetchActiveRoomsMeta();
+  return rooms;
 }
 
 export async function fetchRoomDetailApi(roomId: string): Promise<ServerRoom | null> {
@@ -628,14 +676,34 @@ export function sendBeaconLeaveRoom(roomId: string): void {
   }
 }
 
-export async function endRoomApi(roomId: string): Promise<{ ok: boolean; error?: string }> {
+export function sendBeaconEndRoom(roomId: string): void {
+  const token = getRawAuthToken();
+  if (!token || typeof fetch === 'undefined') return;
+  try {
+    void fetch(apiUrl(`/api/rooms/${encodeURIComponent(roomId)}/end`), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ hostEnd: true }),
+      keepalive: true,
+    }).catch(() => {});
+  } catch {
+    // ignore unload errors
+  }
+}
+
+export async function endRoomApi(
+  roomId: string
+): Promise<{ ok: boolean; status?: number; error?: string }> {
   const authHeader = await ensureAuthHeader();
-  if (!authHeader) return { ok: false, error: 'Unauthorized' };
+  if (!authHeader) return { ok: false, status: 401, error: 'Unauthorized' };
   const res = await authFetch(`/api/rooms/${encodeURIComponent(roomId)}/end`, {
     method: 'POST',
   });
   const data = (await safeParseJson<{ error?: string }>(res)) || {};
-  return { ok: res.ok, error: data.error };
+  return { ok: res.ok, status: res.status, error: data.error };
 }
 
 export async function dispatchRoomControl(

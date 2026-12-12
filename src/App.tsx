@@ -69,11 +69,14 @@ import {
   waitForAuthReady,
 } from './services/firebaseClient';
 import {
+  cleanupOwnStaleSessionsFirestore,
   fetchRecentVideosFromFirestore,
   fetchUserProfileFromFirestore,
   publishVideoToFirestore,
   saveFcmTokenToFirestore,
   syncUserProfileToFirestore,
+  touchLiveSessionFirestore,
+  touchRoomFirestore,
   updateLiveSessionFirestore,
   updateRoomFirestore,
 } from './services/firebaseDataService';
@@ -87,6 +90,8 @@ import {
   fetchOwnProfileApi,
   fetchServerVideosApi,
   fetchWalletApi,
+  heartbeatLiveStreamApi,
+  heartbeatRoomApi,
   leaveLiveStreamApi,
   leaveRoomApi,
   publishVideoApi,
@@ -467,6 +472,7 @@ function VidMateAppContent() {
         fetchWalletApi().catch(() => null),
         fetchInboxThreadsApi().catch(() => []),
       ]);
+      void cleanupOwnStaleSessionsFirestore(fbUser.uid);
 
       if (cancelled) return;
 
@@ -694,6 +700,41 @@ function VidMateAppContent() {
       setImmersiveActive(false);
     }
   }, [screen]);
+
+  useEffect(() => {
+    if (!minimizedSession) return;
+    const isHostMinimized =
+      minimizedSession.kind === 'room'
+        ? minimizedSession.role === 'host'
+        : minimizedSession.isOwnBroadcast;
+    const id =
+      minimizedSession.kind === 'room'
+        ? minimizedSession.room.id
+        : minimizedSession.stream.id;
+
+    const hb = window.setInterval(() => {
+      if (minimizedSession.kind === 'room') {
+        void heartbeatRoomApi(id);
+      } else {
+        void heartbeatLiveStreamApi(id);
+      }
+    }, 15000);
+
+    const fsKeepalive = isHostMinimized
+      ? window.setInterval(() => {
+          if (minimizedSession.kind === 'room') {
+            void touchRoomFirestore(id);
+          } else {
+            void touchLiveSessionFirestore(id);
+          }
+        }, 120000)
+      : null;
+
+    return () => {
+      window.clearInterval(hb);
+      if (fsKeepalive) window.clearInterval(fsKeepalive);
+    };
+  }, [minimizedSession]);
 
   const navigateTopLevel = (nextScreen: ScreenId) => {
     if (nextScreen === 'profile') {
@@ -1100,16 +1141,28 @@ function VidMateAppContent() {
     if (minimizedSession.kind === 'room') {
       await agoraService.leaveAudioRoom().catch(() => {});
       if (minimizedSession.role === 'host') {
-        await endRoomApi(minimizedSession.room.id).catch(() => {});
-        void updateRoomFirestore(minimizedSession.room.id, { status: 'closed' });
+        await Promise.all([
+          endRoomApi(minimizedSession.room.id).catch(() => {}),
+          updateRoomFirestore(minimizedSession.room.id, { status: 'closed' }),
+          cleanupOwnStaleSessionsFirestore(user.uid || user.id, {
+            cleanLive: false,
+            cleanRooms: true,
+          }),
+        ]);
       } else {
         await leaveRoomApi(minimizedSession.room.id).catch(() => {});
       }
     } else {
       await agoraService.leaveVideoLive().catch(() => {});
       if (minimizedSession.isOwnBroadcast) {
-        await endLiveStreamApi(minimizedSession.stream.id).catch(() => {});
-        void updateLiveSessionFirestore(minimizedSession.stream.id, { status: 'ended' });
+        await Promise.all([
+          endLiveStreamApi(minimizedSession.stream.id).catch(() => {}),
+          updateLiveSessionFirestore(minimizedSession.stream.id, { status: 'ended' }),
+          cleanupOwnStaleSessionsFirestore(user.uid || user.id, {
+            cleanLive: true,
+            cleanRooms: false,
+          }),
+        ]);
       } else {
         await leaveLiveStreamApi(minimizedSession.stream.id).catch(() => {});
       }

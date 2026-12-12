@@ -27,12 +27,13 @@ import { RoomInteriorView } from './RoomInteriorModal';
 import {
   createBackendSession,
   createServerRoom,
-  fetchActiveRoomsApi,
+  fetchActiveRoomsMeta,
   ServerRoom,
   subscribeRealtimeEvents,
 } from '../services/permissionsApi';
 import { agoraService } from '../services/agoraService';
 import {
+  cleanupOwnStaleSessionsFirestore,
   createRoomFirestore,
   FirestoreRoomRecord,
   subscribeActiveRoomsFirestore,
@@ -138,6 +139,7 @@ export const RoomsModuleScreen: React.FC<RoomsModuleProps> = ({
   const effectiveUserId = user.uid || user.id;
   const [rooms, setRooms] = useState<RoomItem[]>([]);
   const [fsRooms, setFsRooms] = useState<FirestoreRoomRecord[]>([]);
+  const [closedIds, setClosedIds] = useState<Set<string>>(() => new Set());
   const [loadingRooms, setLoadingRooms] = useState(true);
   const [activeFilter, setActiveFilter] = useState<(typeof ROOM_FILTERS)[number]>('All');
   const [searchQuery, setSearchQuery] = useState('');
@@ -161,9 +163,30 @@ export const RoomsModuleScreen: React.FC<RoomsModuleProps> = ({
     }
   }, [externalActiveRoom, onClearExternalRoom]);
 
+  const markRoomClosedLocally = useCallback((closedId: string) => {
+    if (!closedId) return;
+    setClosedIds((prev) => {
+      if (prev.has(closedId)) return prev;
+      const next = new Set(prev);
+      next.add(closedId);
+      return next;
+    });
+    setRooms((prev) => prev.filter((r) => r.id !== closedId));
+    setFsRooms((prev) => prev.filter((fs) => fs.id !== closedId));
+  }, []);
+
   const loadRooms = useCallback(async () => {
     try {
-      const serverList = await fetchActiveRoomsApi();
+      const { rooms: serverList, closedIds: srvClosedIds } = await fetchActiveRoomsMeta();
+      if (srvClosedIds.length > 0) {
+        setClosedIds((prev) => {
+          const next = new Set(prev);
+          for (const id of srvClosedIds) next.add(id);
+          return next;
+        });
+        const closedSet = new Set(srvClosedIds);
+        setFsRooms((prev) => prev.filter((fs) => !closedSet.has(fs.id)));
+      }
       setRooms(serverList.map(mapServerRoomToItem));
     } finally {
       setLoadingRooms(false);
@@ -173,9 +196,17 @@ export const RoomsModuleScreen: React.FC<RoomsModuleProps> = ({
   useEffect(() => {
     void loadRooms();
     const unsubSse = subscribeRealtimeEvents({
-      onRoomsUpdated: () => void loadRooms(),
+      onRoomsUpdated: (data) => {
+        if (data?.action === 'ended' && typeof data.roomId === 'string') {
+          markRoomClosedLocally(data.roomId);
+        }
+        void loadRooms();
+      },
       onRoomUpdated: (data) => {
-        if (data?.status === 'closed' || data?.room) {
+        if (data?.status === 'closed' && typeof data.roomId === 'string') {
+          markRoomClosedLocally(data.roomId);
+          void loadRooms();
+        } else if (data?.room) {
           void loadRooms();
         }
       },
@@ -191,7 +222,7 @@ export const RoomsModuleScreen: React.FC<RoomsModuleProps> = ({
       unsubFs();
       window.clearInterval(timer);
     };
-  }, [activeRoom, loadRooms]);
+  }, [activeRoom, loadRooms, markRoomClosedLocally]);
 
   useEffect(() => {
     onImmersiveChange?.(Boolean(activeRoom));
@@ -276,6 +307,11 @@ export const RoomsModuleScreen: React.FC<RoomsModuleProps> = ({
 
     const finalRoom: RoomItem = mapServerRoomToItem(serverRoom);
 
+    void cleanupOwnStaleSessionsFirestore(effectiveUserId, {
+      exceptRoomId: finalRoom.id,
+      cleanLive: false,
+      cleanRooms: true,
+    });
     void createRoomFirestore({
       roomId: finalRoom.id,
       roomCode: finalRoom.roomCode,
@@ -296,7 +332,7 @@ export const RoomsModuleScreen: React.FC<RoomsModuleProps> = ({
       backgroundTheme: newRoomBg,
     });
 
-    setRooms((prev) => [finalRoom, ...prev]);
+    setRooms((prev) => [finalRoom, ...prev.filter((r) => r.id !== finalRoom.id)]);
     setShowCreateModal(false);
     setNewRoomTitle('');
     setNewRoomTopic('');
@@ -305,8 +341,9 @@ export const RoomsModuleScreen: React.FC<RoomsModuleProps> = ({
     setActiveRoom(finalRoom);
   };
 
-  const mergedRooms: RoomItem[] = [...rooms];
+  const mergedRooms: RoomItem[] = [...rooms.filter((r) => !closedIds.has(r.id))];
   for (const fs of fsRooms) {
+    if (closedIds.has(fs.id)) continue;
     if (!mergedRooms.some((r) => r.id === fs.id || r.roomCode === fs.roomCode)) {
       mergedRooms.push(mapFirestoreRoomToItem(fs));
     }
@@ -339,10 +376,9 @@ export const RoomsModuleScreen: React.FC<RoomsModuleProps> = ({
         onExit={(reason) => {
           void agoraService.leaveAudioRoom();
           if (reason === 'ended') {
-            setRooms((prev) => prev.filter((r) => r.id !== activeRoom.id));
-          } else {
-            void loadRooms();
+            markRoomClosedLocally(activeRoom.id);
           }
+          void loadRooms();
           setActiveRoom(null);
         }}
         onRoomUpdated={(updatedRoom) => {

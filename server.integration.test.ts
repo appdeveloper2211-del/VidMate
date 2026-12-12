@@ -998,6 +998,68 @@ async function runTests() {
       else process.env.AGORA_APP_CERTIFICATE = prevAgoraCert;
     }
 
+    // 20. Instant Live/Room Card Removal (endedIds/closedIds, hostEnd beacon, single active room)
+    const quickLive = await jsonFetch(baseUrl, '/api/live/streams', {
+      method: 'POST',
+      token: tokenA,
+      body: { title: 'Beacon Unload Live', category: 'Popular' },
+    });
+    assert.equal(quickLive.status, 201);
+    const quickLiveId = quickLive.body.stream.id as string;
+
+    const beaconEndLive = await jsonFetch(baseUrl, `/api/live/streams/${quickLiveId}/leave`, {
+      method: 'POST',
+      token: tokenA,
+      body: { hostEnd: true },
+    });
+    assert.equal(beaconEndLive.status, 200);
+    assert.equal(beaconEndLive.body.isLive, false);
+
+    const liveMetaAfterUnload = await jsonFetch(baseUrl, '/api/live/streams');
+    assert.equal(liveMetaAfterUnload.status, 200);
+    assert.ok(
+      !liveMetaAfterUnload.body.streams.some((s: any) => s.id === quickLiveId),
+      'Unloaded live card disappears immediately'
+    );
+    assert.ok(
+      Array.isArray(liveMetaAfterUnload.body.endedIds) &&
+        liveMetaAfterUnload.body.endedIds.includes(quickLiveId),
+      'GET /api/live/streams exposes endedIds to suppress stale Firestore echoes'
+    );
+
+    const roomOne = await jsonFetch(baseUrl, '/api/rooms', {
+      method: 'POST',
+      token: tokenA,
+      body: { title: 'Room One', roomType: 'Party Room', category: 'Party' },
+    });
+    assert.equal(roomOne.status, 201);
+    const roomOneId = roomOne.body.room.id as string;
+
+    const roomTwo = await jsonFetch(baseUrl, '/api/rooms', {
+      method: 'POST',
+      token: tokenA,
+      body: { title: 'Room Two', roomType: 'Party Room', category: 'Party' },
+    });
+    assert.equal(roomTwo.status, 201);
+    const roomTwoId = roomTwo.body.room.id as string;
+
+    const beaconEndRoom = await jsonFetch(baseUrl, `/api/rooms/${roomTwoId}/leave`, {
+      method: 'POST',
+      token: tokenA,
+      body: { hostEnd: true },
+    });
+    assert.equal(beaconEndRoom.status, 200);
+    assert.equal(beaconEndRoom.body.status, 'closed');
+
+    const roomsMetaAfter = await jsonFetch(baseUrl, '/api/rooms');
+    assert.equal(roomsMetaAfter.status, 200);
+    assert.ok(
+      !roomsMetaAfter.body.rooms.some((r: any) => r.id === roomOneId || r.id === roomTwoId),
+      'Both old and unloaded rooms are gone immediately'
+    );
+    assert.ok(roomsMetaAfter.body.closedIds.includes(roomOneId), 'Previous host room added to closedIds');
+    assert.ok(roomsMetaAfter.body.closedIds.includes(roomTwoId), 'Unloaded host room added to closedIds');
+
     console.log('ALL BACKEND & SECURITY INTEGRATION TESTS PASSED (100%).');
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));

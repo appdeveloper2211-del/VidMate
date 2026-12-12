@@ -35,12 +35,13 @@ import {
   createOwnLiveStream,
   dispatchLiveAction,
   endLiveStreamApi,
-  fetchActiveLiveStreams,
+  fetchActiveLiveStreamsMeta,
   fetchLiveStreamDetailApi,
   heartbeatLiveStreamApi,
   joinLiveStreamWithStatusApi,
   leaveLiveStreamApi,
   searchRegisteredUsersApi,
+  sendBeaconEndLive,
   sendBeaconLeaveLive,
   ServerLiveStream,
   ServerUserProfile,
@@ -50,10 +51,12 @@ import {
 } from '../services/permissionsApi';
 import { agoraService, RtcStatusSnapshot } from '../services/agoraService';
 import {
+  cleanupOwnStaleSessionsFirestore,
   createLiveSessionFirestore,
   FirestoreLiveSessionRecord,
   subscribeActiveLiveSessionsFirestore,
   toggleFollowInFirestore,
+  touchLiveSessionFirestore,
   updateLiveSessionFirestore,
 } from '../services/firebaseDataService';
 
@@ -112,6 +115,7 @@ export const LiveVideoScreen: React.FC<LiveVideoModuleProps> = ({
   const [categoryTab, setCategoryTab] = useState<'Following' | 'Popular'>('Popular');
   const [streams, setStreams] = useState<ExtendedLiveStream[]>([]);
   const [fsStreams, setFsStreams] = useState<FirestoreLiveSessionRecord[]>([]);
+  const [endedIds, setEndedIds] = useState<Set<string>>(() => new Set());
   const [loading, setLoading] = useState(true);
   const [activeStream, setActiveStream] = useState<ExtendedLiveStream | null>(null);
   const [ownStream, setOwnStream] = useState<ExtendedLiveStream | null>(null);
@@ -132,10 +136,33 @@ export const LiveVideoScreen: React.FC<LiveVideoModuleProps> = ({
     setTimeout(() => setFeedToast(null), 2400);
   };
 
+  const markStreamEndedLocally = useCallback((endedId: string) => {
+    if (!endedId) return;
+    setEndedIds((prev) => {
+      if (prev.has(endedId)) return prev;
+      const next = new Set(prev);
+      next.add(endedId);
+      return next;
+    });
+    setStreams((prev) => prev.filter((s) => s.id !== endedId));
+    setFsStreams((prev) => prev.filter((s) => s.id !== endedId));
+  }, []);
+
   const loadStreams = useCallback(async () => {
     try {
-      const serverList = await fetchActiveLiveStreams();
+      const { streams: serverList, endedIds: srvEndedIds } = await fetchActiveLiveStreamsMeta();
+      if (srvEndedIds.length > 0) {
+        setEndedIds((prev) => {
+          const next = new Set(prev);
+          for (const id of srvEndedIds) next.add(id);
+          return next;
+        });
+      }
+      const endedSet = new Set(srvEndedIds);
       setStreams(serverList.filter((s) => s.isLive).map(mapServerStream));
+      if (endedSet.size > 0) {
+        setFsStreams((prev) => prev.filter((fs) => !endedSet.has(fs.id)));
+      }
     } finally {
       setLoading(false);
     }
@@ -144,9 +171,17 @@ export const LiveVideoScreen: React.FC<LiveVideoModuleProps> = ({
   useEffect(() => {
     void loadStreams();
     const unsubSse = subscribeRealtimeEvents({
-      onStreamsUpdated: () => void loadStreams(),
+      onStreamsUpdated: (data) => {
+        if (data?.action === 'ended' && typeof data.streamId === 'string') {
+          markStreamEndedLocally(data.streamId);
+        }
+        void loadStreams();
+      },
       onStreamUpdated: (data) => {
-        if (data?.isLive === false || data?.stream) {
+        if (data?.isLive === false && typeof data.streamId === 'string') {
+          markStreamEndedLocally(data.streamId);
+          void loadStreams();
+        } else if (data?.stream) {
           void loadStreams();
         }
       },
@@ -162,7 +197,7 @@ export const LiveVideoScreen: React.FC<LiveVideoModuleProps> = ({
       unsubFs();
       clearInterval(timer);
     };
-  }, [activeStream, loadStreams]);
+  }, [activeStream, loadStreams, markStreamEndedLocally]);
 
   useEffect(() => {
     onImmersiveChange?.(Boolean(activeStream));
@@ -213,6 +248,11 @@ export const LiveVideoScreen: React.FC<LiveVideoModuleProps> = ({
 
     const hostStream = mapServerStream(created);
 
+    void cleanupOwnStaleSessionsFirestore(effectiveUserId, {
+      exceptLiveId: hostStream.backendStreamId,
+      cleanLive: true,
+      cleanRooms: false,
+    });
     void createLiveSessionFirestore({
       sessionId: hostStream.backendStreamId,
       hostName: hostStream.hostName,
@@ -222,6 +262,7 @@ export const LiveVideoScreen: React.FC<LiveVideoModuleProps> = ({
       coverUrl: hostStream.avatar,
     });
 
+    setStreams((prev) => [hostStream, ...prev.filter((s) => s.id !== hostStream.id)]);
     setSessionRole('HOST');
     setGuestApproved(true);
     setOwnStream(hostStream);
@@ -308,8 +349,11 @@ export const LiveVideoScreen: React.FC<LiveVideoModuleProps> = ({
           onMinimizeLive?.(activeStream, isOwner);
           setActiveStream(null);
         }}
-        onExit={() => {
+        onExit={(endedId) => {
           void agoraService.leaveVideoLive();
+          if (endedId) {
+            markStreamEndedLocally(endedId);
+          }
           setActiveStream(null);
           setOwnStream(null);
           void loadStreams();
@@ -321,8 +365,9 @@ export const LiveVideoScreen: React.FC<LiveVideoModuleProps> = ({
     );
   }
 
-  const mergedStreams: ExtendedLiveStream[] = [...streams];
+  const mergedStreams: ExtendedLiveStream[] = [...streams.filter((s) => !endedIds.has(s.id))];
   for (const fs of fsStreams) {
+    if (endedIds.has(fs.id)) continue;
     if (!mergedStreams.some((s) => s.id === fs.id || s.channelName === fs.channelName)) {
       mergedStreams.push({
         id: fs.id,
@@ -515,7 +560,7 @@ interface VideoLiveStageProps {
     guestApproved?: boolean
   ) => Promise<void>;
   onMinimize: () => void;
-  onExit: () => void;
+  onExit: (endedId?: string) => void;
   onSpendCoins: (gift: GiftItem, count?: number) => boolean;
   onNavigate: (screen: ScreenId) => void;
   onViewProfile?: (userId: string) => void;
@@ -757,9 +802,18 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
     const hbTimer = setInterval(() => {
       void heartbeatLiveStreamApi(stream.backendStreamId);
     }, 15000);
+    const fsKeepaliveTimer = isHost
+      ? setInterval(() => {
+          void touchLiveSessionFirestore(stream.backendStreamId);
+        }, 120000)
+      : null;
 
     const onPageHide = () => {
-      if (!isHost && !minimizingRef.current) {
+      if (minimizingRef.current || exitedRef.current) return;
+      if (isHost) {
+        sendBeaconEndLive(stream.backendStreamId);
+        void updateLiveSessionFirestore(stream.backendStreamId, { status: 'ended' });
+      } else {
         sendBeaconLeaveLive(stream.backendStreamId);
       }
     };
@@ -771,6 +825,7 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
       unsubSse();
       clearInterval(syncTimer);
       clearInterval(hbTimer);
+      if (fsKeepaliveTimer) clearInterval(fsKeepaliveTimer);
       window.removeEventListener('pagehide', onPageHide);
       window.removeEventListener('beforeunload', onPageHide);
       if (!isHost && !minimizingRef.current && !exitedRef.current) {
@@ -849,16 +904,23 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
   const handleHostEndConfirmed = async () => {
     exitedRef.current = true;
     const res = await endLiveStreamApi(stream.backendStreamId);
-    if (!res.ok) {
+    if (!res.ok && res.status !== 404) {
       exitedRef.current = false;
       notify(res.error || 'Only the host can end this broadcast');
       return;
     }
-    void updateLiveSessionFirestore(stream.backendStreamId, { status: 'ended' });
+    await Promise.all([
+      updateLiveSessionFirestore(stream.backendStreamId, { status: 'ended' }),
+      cleanupOwnStaleSessionsFirestore(effectiveUserId, {
+        cleanLive: true,
+        cleanRooms: false,
+      }),
+    ]);
+    await agoraService.leaveVideoLive();
     setLiveActive(false);
     setActiveSheet(null);
     notify('Broadcast ended');
-    onExit();
+    onExit(stream.backendStreamId);
   };
 
   const formatCompact = (n: number) =>

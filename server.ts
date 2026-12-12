@@ -647,8 +647,13 @@ export function createApp(options: CreateAppOptions = {}) {
         const now = Date.now();
         for (const [k, v] of parsed.liveStreams) {
           if (k && v && v.isLive) {
-            v.hostLastHeartbeatAt = v.hostLastHeartbeatAt || now;
-            liveStreams.set(k, v);
+            const hb = typeof v.hostLastHeartbeatAt === 'number' ? v.hostLastHeartbeatAt : 0;
+            if (!String(k).startsWith('live_sandbox_') && now - hb > 45_000) {
+              endedStreamIds.add(String(k));
+            } else {
+              v.hostLastHeartbeatAt = hb || now;
+              liveStreams.set(k, v);
+            }
           }
         }
       }
@@ -656,8 +661,13 @@ export function createApp(options: CreateAppOptions = {}) {
         const now = Date.now();
         for (const [k, v] of parsed.rooms) {
           if (k && v && v.status === 'active') {
-            v.hostLastHeartbeatAt = v.hostLastHeartbeatAt || now;
-            roomsStore.set(k, v);
+            const hb = typeof v.hostLastHeartbeatAt === 'number' ? v.hostLastHeartbeatAt : 0;
+            if (!String(k).startsWith('room_sandbox_') && now - hb > 45_000) {
+              closedRoomIds.add(String(k));
+            } else {
+              v.hostLastHeartbeatAt = hb || now;
+              roomsStore.set(k, v);
+            }
           }
         }
       }
@@ -853,7 +863,7 @@ export function createApp(options: CreateAppOptions = {}) {
   }
 
   const VIEWER_STALE_MS = 60_000;
-  const HOST_STALE_MS = 5 * 60_000;
+  const HOST_STALE_MS = 45_000;
 
   function pruneStaleStreamsAndRooms(now = Date.now()): boolean {
     let changed = false;
@@ -1660,11 +1670,12 @@ export function createApp(options: CreateAppOptions = {}) {
   // VIDEO LIVE API (Zero PK, Strict Roles)
   // ==========================================
   app.get('/api/live/streams', (_req: Request, res: Response) => {
-    pruneStaleStreamsAndRooms();
+    const pruned = pruneStaleStreamsAndRooms();
+    if (pruned) schedulePersist();
     const active = Array.from(liveStreams.values())
       .filter((s) => s.isLive)
       .map(enrichStream);
-    res.json({ streams: active });
+    res.json({ streams: active, endedIds: Array.from(endedStreamIds).slice(-200) });
   });
 
   app.get('/api/live/streams/:id', (req: Request, res: Response) => {
@@ -1846,6 +1857,18 @@ export function createApp(options: CreateAppOptions = {}) {
       return;
     }
     if (stream.hostId === session.userId) {
+      if (req.body?.hostEnd === true) {
+        stream.isLive = false;
+        endedStreamIds.add(stream.id);
+        stream.approvedGuests = [];
+        stream.guestRequests = [];
+        schedulePersist(true);
+        const enriched = enrichStream(stream);
+        broadcastRealtimeEvent('streams_updated', { streamId: stream.id, action: 'ended' });
+        broadcastRealtimeEvent('stream_updated', { streamId: stream.id, isLive: false, stream: enriched });
+        res.json({ ok: true, isLive: false, stream: enriched });
+        return;
+      }
       res.status(400).json({ error: 'Hosts must end the broadcast via /end' });
       return;
     }
@@ -2042,11 +2065,12 @@ export function createApp(options: CreateAppOptions = {}) {
   // PARTY ROOMS API (Zero PK, Backgrounds & Ludo)
   // ==========================================
   app.get('/api/rooms', (_req: Request, res: Response) => {
-    pruneStaleStreamsAndRooms();
+    const pruned = pruneStaleStreamsAndRooms();
+    if (pruned) schedulePersist();
     const active = Array.from(roomsStore.values())
       .filter((r) => r.status === 'active')
       .map(enrichRoom);
-    res.json({ rooms: active });
+    res.json({ rooms: active, closedIds: Array.from(closedRoomIds).slice(-200) });
   });
 
   app.get('/api/rooms/:id', requireSession, (req: AuthedRequest, res: Response) => {
@@ -2062,6 +2086,16 @@ export function createApp(options: CreateAppOptions = {}) {
   app.post('/api/rooms', requireSession, (req: AuthedRequest, res: Response) => {
     const session = req.vmSession!;
     const now = Date.now();
+    // Close any previous active room owned by the same host so stale cards don't pile up
+    roomsStore.forEach((existing) => {
+      if (existing.status === 'active' && existing.hostId === session.userId) {
+        existing.status = 'closed';
+        closedRoomIds.add(existing.id);
+        existing.membersCount = 0;
+        broadcastRealtimeEvent('rooms_updated', { roomId: existing.id, action: 'ended' });
+        broadcastRealtimeEvent('room_updated', { roomId: existing.id, status: 'closed' });
+      }
+    });
     const prof = getOrCreateProfile(session.userId, session.username, session.avatar);
     const id = `r-${now}-${Math.random().toString(36).slice(2, 6)}`;
     const roomCode = String(Math.floor(100000 + Math.random() * 900000));
@@ -2312,6 +2346,17 @@ export function createApp(options: CreateAppOptions = {}) {
       return;
     }
     if (session.userId === room.hostId) {
+      if (req.body?.hostEnd === true) {
+        room.status = 'closed';
+        closedRoomIds.add(room.id);
+        room.membersCount = 0;
+        schedulePersist(true);
+        const enriched = enrichRoom(room);
+        broadcastRealtimeEvent('rooms_updated', { roomId: room.id, action: 'ended' });
+        broadcastRealtimeEvent('room_updated', { roomId: room.id, status: 'closed', room: enriched });
+        res.json({ ok: true, status: 'closed', membersCount: 0 });
+        return;
+      }
       // Host remains attached to Seat #1 until explicit /end or idle timeout
       res.json({ ok: true, status: room.status, membersCount: room.membersCount });
       return;

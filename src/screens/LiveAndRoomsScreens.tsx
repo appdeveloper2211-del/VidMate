@@ -10,7 +10,7 @@ import { ScreenId } from '../types';
 import { DEFAULT_AVATAR_SVG } from '../data/mockData';
 import { VerifiedBadge } from '../components/VidMateBrand';
 import {
-  fetchActiveLiveStreams,
+  fetchActiveLiveStreamsMeta,
   ServerLiveStream,
   subscribeRealtimeEvents,
 } from '../services/permissionsApi';
@@ -25,11 +25,21 @@ export const GuestLiveScreen: React.FC<{
 }> = ({ onNavigate, onSelectStream }) => {
   const [streams, setStreams] = useState<ServerLiveStream[]>([]);
   const [fsStreams, setFsStreams] = useState<FirestoreLiveSessionRecord[]>([]);
+  const [endedIds, setEndedIds] = useState<Set<string>>(() => new Set());
   const [loading, setLoading] = useState(true);
 
   const loadStreams = useCallback(async () => {
     try {
-      const list = await fetchActiveLiveStreams();
+      const { streams: list, endedIds: srvEnded } = await fetchActiveLiveStreamsMeta();
+      if (srvEnded.length > 0) {
+        setEndedIds((prev) => {
+          const next = new Set(prev);
+          for (const id of srvEnded) next.add(id);
+          return next;
+        });
+        const endedSet = new Set(srvEnded);
+        setFsStreams((prev) => prev.filter((fs) => !endedSet.has(fs.id)));
+      }
       setStreams(list.filter((s) => s.isLive));
     } finally {
       setLoading(false);
@@ -39,8 +49,24 @@ export const GuestLiveScreen: React.FC<{
   useEffect(() => {
     void loadStreams();
     const unsubSse = subscribeRealtimeEvents({
-      onStreamsUpdated: () => void loadStreams(),
-      onStreamUpdated: () => void loadStreams(),
+      onStreamsUpdated: (data) => {
+        if (data?.action === 'ended' && typeof data.streamId === 'string') {
+          const id = data.streamId;
+          setEndedIds((prev) => new Set(prev).add(id));
+          setStreams((prev) => prev.filter((s) => s.id !== id));
+          setFsStreams((prev) => prev.filter((fs) => fs.id !== id));
+        }
+        void loadStreams();
+      },
+      onStreamUpdated: (data) => {
+        if (data?.isLive === false && typeof data.streamId === 'string') {
+          const id = data.streamId;
+          setEndedIds((prev) => new Set(prev).add(id));
+          setStreams((prev) => prev.filter((s) => s.id !== id));
+          setFsStreams((prev) => prev.filter((fs) => fs.id !== id));
+        }
+        void loadStreams();
+      },
     });
     const unsubFs = subscribeActiveLiveSessionsFirestore((list) => {
       setFsStreams(list);
@@ -51,8 +77,9 @@ export const GuestLiveScreen: React.FC<{
     };
   }, [loadStreams]);
 
-  const mergedStreams: ServerLiveStream[] = [...streams];
+  const mergedStreams: ServerLiveStream[] = [...streams.filter((s) => !endedIds.has(s.id))];
   for (const fs of fsStreams) {
+    if (endedIds.has(fs.id)) continue;
     if (!mergedStreams.some((s) => s.id === fs.id || s.channelName === fs.channelName)) {
       mergedStreams.push({
         id: fs.id,

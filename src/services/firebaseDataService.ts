@@ -415,6 +415,16 @@ export interface FirestoreRoomRecord {
   status: 'active' | 'closed';
 }
 
+// Clear all legacy zombie cards created prior to the instant-end / staleness fix
+const LEGACY_CARD_ID_EPOCH_MS = 1797091600000;
+
+export function isLegacyStaleSessionId(id: string): boolean {
+  const match = /^(?:stream|r)-(\d{10,16})-/.exec(id);
+  if (!match) return false;
+  const createdMs = Number(match[1]);
+  return Number.isFinite(createdMs) && createdMs < LEGACY_CARD_ID_EPOCH_MS;
+}
+
 export async function createLiveSessionFirestore(params: {
   sessionId: string;
   hostName: string;
@@ -438,6 +448,19 @@ export async function createLiveSessionFirestore(params: {
       status: 'live',
       viewersCount: 1,
       likesCount: 0,
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // non-fatal
+  }
+}
+
+export async function touchLiveSessionFirestore(sessionId: string): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (!uid || !sessionId) return;
+  const safeId = sessionId.replace(/[^a-zA-Z0-9_-]/g, '_');
+  try {
+    await updateDoc(doc(db, 'liveSessions', safeId), {
       updatedAt: serverTimestamp(),
     });
   } catch {
@@ -481,6 +504,66 @@ export async function updateLiveSessionFirestore(
   }
 }
 
+export async function cleanupOwnStaleSessionsFirestore(
+  uidOverride?: string,
+  options?: { exceptLiveId?: string; exceptRoomId?: string; cleanLive?: boolean; cleanRooms?: boolean }
+): Promise<void> {
+  const uid = uidOverride || auth.currentUser?.uid;
+  if (!uid) return;
+  const cleanLive = options?.cleanLive !== false;
+  const cleanRooms = options?.cleanRooms !== false;
+  const exceptLiveSafe = options?.exceptLiveId?.replace(/[^a-zA-Z0-9_-]/g, '_');
+  const exceptRoomSafe = options?.exceptRoomId?.replace(/[^a-zA-Z0-9_-]/g, '_');
+
+  if (cleanLive) {
+    try {
+      const qLive = query(
+        collection(db, 'liveSessions'),
+        where('hostUid', '==', uid),
+        where('status', '==', 'live'),
+        limit(20)
+      );
+      const snap = await getDocs(qLive);
+      await Promise.all(
+        snap.docs
+          .filter((d) => !exceptLiveSafe || d.id !== exceptLiveSafe)
+          .map((d) =>
+            updateDoc(doc(db, 'liveSessions', d.id), {
+              status: 'ended',
+              updatedAt: serverTimestamp(),
+            }).catch(() => {})
+          )
+      );
+    } catch {
+      // non-fatal
+    }
+  }
+
+  if (cleanRooms) {
+    try {
+      const qRooms = query(
+        collection(db, 'rooms'),
+        where('hostUid', '==', uid),
+        where('status', '==', 'active'),
+        limit(20)
+      );
+      const snap = await getDocs(qRooms);
+      await Promise.all(
+        snap.docs
+          .filter((d) => !exceptRoomSafe || d.id !== exceptRoomSafe)
+          .map((d) =>
+            updateDoc(doc(db, 'rooms', d.id), {
+              status: 'closed',
+              updatedAt: serverTimestamp(),
+            }).catch(() => {})
+          )
+      );
+    } catch {
+      // non-fatal
+    }
+  }
+}
+
 export function subscribeActiveLiveSessionsFirestore(
   cb: (sessions: FirestoreLiveSessionRecord[]) => void
 ): () => void {
@@ -490,21 +573,23 @@ export function subscribeActiveLiveSessionsFirestore(
     return onSnapshot(
       q,
       (snap) => {
-        const list: FirestoreLiveSessionRecord[] = snap.docs.map((d) => {
-          const data = d.data();
-          return {
-            id: d.id,
-            hostUid: String(data.hostUid || ''),
-            hostName: String(data.hostName || 'Creator'),
-            channelName: String(data.channelName || `live_${d.id}`),
-            title: String(data.title || 'Live'),
-            coverUrl: typeof data.coverUrl === 'string' ? data.coverUrl : undefined,
-            category: data.category === 'Following' ? 'Following' : 'Popular',
-            status: data.status === 'ended' ? 'ended' : 'live',
-            viewersCount: Math.max(1, Number(data.viewersCount || 1)),
-            likesCount: Math.max(0, Number(data.likesCount || 0)),
-          };
-        });
+        const list: FirestoreLiveSessionRecord[] = snap.docs
+          .filter((d) => !isLegacyStaleSessionId(d.id))
+          .map((d) => {
+            const data = d.data();
+            return {
+              id: d.id,
+              hostUid: String(data.hostUid || ''),
+              hostName: String(data.hostName || 'Creator'),
+              channelName: String(data.channelName || `live_${d.id}`),
+              title: String(data.title || 'Live'),
+              coverUrl: typeof data.coverUrl === 'string' ? data.coverUrl : undefined,
+              category: data.category === 'Following' ? 'Following' : 'Popular',
+              status: data.status === 'ended' ? 'ended' : 'live',
+              viewersCount: Math.max(1, Number(data.viewersCount || 1)),
+              likesCount: Math.max(0, Number(data.likesCount || 0)),
+            };
+          });
         cb(list);
       },
       () => {
@@ -554,6 +639,19 @@ export async function createRoomFirestore(params: {
   }
 }
 
+export async function touchRoomFirestore(roomId: string): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (!uid || !roomId) return;
+  const safeId = roomId.replace(/[^a-zA-Z0-9_-]/g, '_');
+  try {
+    await updateDoc(doc(db, 'rooms', safeId), {
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // non-fatal
+  }
+}
+
 export async function updateRoomFirestore(
   roomId: string,
   patch: {
@@ -596,26 +694,28 @@ export function subscribeActiveRoomsFirestore(
     return onSnapshot(
       q,
       (snap) => {
-        const list: FirestoreRoomRecord[] = snap.docs.map((d) => {
-          const data = d.data();
-          return {
-            id: d.id,
-            roomCode: String(data.roomCode || ''),
-            hostUid: String(data.hostUid || ''),
-            hostName: String(data.hostName || 'Host'),
-            hostAvatar: typeof data.coverUrl === 'string' ? data.coverUrl : undefined,
-            channelName: String(data.channelName || `room_${d.id}`),
-            title: String(data.title || 'Party Room'),
-            category: String(data.category || 'Party'),
-            privacy:
-              data.privacy === 'Private' || data.privacy === 'Friends Only'
-                ? data.privacy
-                : 'Public',
-            backgroundTheme: data.backgroundTheme,
-            backgroundUrl: typeof data.backgroundUrl === 'string' ? data.backgroundUrl : undefined,
-            status: data.status === 'closed' ? 'closed' : 'active',
-          };
-        });
+        const list: FirestoreRoomRecord[] = snap.docs
+          .filter((d) => !isLegacyStaleSessionId(d.id))
+          .map((d) => {
+            const data = d.data();
+            return {
+              id: d.id,
+              roomCode: String(data.roomCode || ''),
+              hostUid: String(data.hostUid || ''),
+              hostName: String(data.hostName || 'Host'),
+              hostAvatar: typeof data.coverUrl === 'string' ? data.coverUrl : undefined,
+              channelName: String(data.channelName || `room_${d.id}`),
+              title: String(data.title || 'Party Room'),
+              category: String(data.category || 'Party'),
+              privacy:
+                data.privacy === 'Private' || data.privacy === 'Friends Only'
+                  ? data.privacy
+                  : 'Public',
+              backgroundTheme: data.backgroundTheme,
+              backgroundUrl: typeof data.backgroundUrl === 'string' ? data.backgroundUrl : undefined,
+              status: data.status === 'closed' ? 'closed' : 'active',
+            };
+          });
         cb(list);
       },
       () => {
