@@ -253,9 +253,10 @@ export const LiveVideoScreen: React.FC<LiveVideoModuleProps> = ({
     }).catch(() => {});
 
     const joinRes = await joinLiveStreamWithStatusApi(stream.backendStreamId).catch(() => ({
-      ok: false,
+      ok: false as const,
       status: 500,
       error: 'Network error joining stream',
+      stream: undefined as ServerLiveStream | undefined,
     }));
     if (!joinRes.ok) {
       showFeedToast(joinRes.error || 'This live broadcast has ended.');

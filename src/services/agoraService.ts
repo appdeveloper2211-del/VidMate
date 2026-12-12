@@ -39,6 +39,7 @@ export interface RtcStatusSnapshot {
   role: 'publisher' | 'subscriber';
   networkQuality: number; // 0 unknown, 1 excellent .. 5 poor
   remoteCount: number;
+  hostRemoteVideoActive?: boolean;
   qualityMode: 'HD' | 'Auto';
   localPreviewActive?: boolean;
   cameraOn?: boolean;
@@ -183,6 +184,10 @@ class VidMateAgoraController {
       role: this.canPublishLive ? 'publisher' : 'subscriber',
       networkQuality: 1,
       remoteCount: this.liveRemoteVideoTracks.size,
+      hostRemoteVideoActive:
+        this.liveHostAgoraUid !== null
+          ? this.liveRemoteVideoTracks.has(String(this.liveHostAgoraUid))
+          : this.liveRemoteVideoTracks.size > 0,
       qualityMode: this.liveQualityMode,
       localPreviewActive: Boolean(this.localVideoTrack || this.localPreviewStream),
       cameraOn: this.liveCameraOn,
@@ -1333,6 +1338,10 @@ class VidMateAgoraController {
         role: this.canPublishLive ? 'publisher' : 'subscriber',
         networkQuality: 1,
         remoteCount: this.liveRemoteVideoTracks.size,
+        hostRemoteVideoActive:
+          this.liveHostAgoraUid !== null
+            ? this.liveRemoteVideoTracks.has(String(this.liveHostAgoraUid))
+            : this.liveRemoteVideoTracks.size > 0,
         qualityMode,
         localPreviewActive: Boolean(this.localVideoTrack || this.localPreviewStream),
         cameraOn: this.liveCameraOn,

@@ -61,7 +61,6 @@ import {
 } from './screens/CommerceAndSettingsScreens';
 import { GamesScreen } from './screens/GamesScreen';
 import {
-  consumeRedirectAuthResult,
   getFreshFirebaseIdToken,
   logoutFirebase,
   registerPushMessaging,
@@ -621,7 +620,6 @@ function VidMateAppContent() {
     };
 
     void (async () => {
-      await consumeRedirectAuthResult().catch(() => null);
       const restoredUser = await waitForAuthReady().catch(() => null);
       if (cancelled) return;
 
