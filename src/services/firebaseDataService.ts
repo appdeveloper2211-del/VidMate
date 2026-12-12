@@ -6,11 +6,13 @@ import {
   getDoc,
   getDocs,
   limit,
+  onSnapshot,
   orderBy,
   query,
   serverTimestamp,
   setDoc,
   updateDoc,
+  where,
 } from 'firebase/firestore';
 import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
 import { auth, db, handleFirestoreError, OperationType, storage } from './firebaseClient';
@@ -385,22 +387,52 @@ export async function submitReportToFirestore(
   }
 }
 
+export interface FirestoreLiveSessionRecord {
+  id: string;
+  hostUid: string;
+  hostName: string;
+  channelName: string;
+  title: string;
+  coverUrl?: string;
+  category: 'Following' | 'Popular';
+  status: 'live' | 'ended';
+  viewersCount: number;
+  likesCount: number;
+}
+
+export interface FirestoreRoomRecord {
+  id: string;
+  roomCode: string;
+  hostUid: string;
+  hostName: string;
+  channelName: string;
+  title: string;
+  category: string;
+  privacy: 'Public' | 'Private' | 'Friends Only';
+  backgroundTheme?: 'Royal' | 'Luxury' | 'Neon' | 'Nature' | 'Galaxy';
+  backgroundUrl?: string;
+  status: 'active' | 'closed';
+}
+
 export async function createLiveSessionFirestore(params: {
   sessionId: string;
   hostName: string;
   channelName: string;
   title: string;
   category: 'Following' | 'Popular';
+  coverUrl?: string;
 }): Promise<void> {
   const uid = auth.currentUser?.uid;
   if (!uid) return;
   const safeId = params.sessionId.replace(/[^a-zA-Z0-9_-]/g, '_');
+  const safeCover = safeFirestoreImageUrl(params.coverUrl);
   try {
     await setDoc(doc(db, 'liveSessions', safeId), {
       hostUid: uid,
       hostName: params.hostName.slice(0, 50),
       channelName: params.channelName.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64),
       title: params.title.slice(0, 100),
+      ...(safeCover ? { coverUrl: safeCover } : {}),
       category: params.category,
       status: 'live',
       viewersCount: 1,
@@ -409,6 +441,77 @@ export async function createLiveSessionFirestore(params: {
     });
   } catch {
     // non-fatal
+  }
+}
+
+export async function updateLiveSessionFirestore(
+  sessionId: string,
+  patch: { title?: string; coverUrl?: string; status?: 'live' | 'ended'; viewersCount?: number; likesCount?: number }
+): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (!uid || !sessionId) return;
+  const safeId = sessionId.replace(/[^a-zA-Z0-9_-]/g, '_');
+  try {
+    const hostPatch: Record<string, unknown> = {};
+    if (patch.title !== undefined) hostPatch.title = patch.title.slice(0, 100);
+    if (patch.coverUrl !== undefined) {
+      const safeCover = safeFirestoreImageUrl(patch.coverUrl);
+      if (safeCover) hostPatch.coverUrl = safeCover;
+    }
+    if (patch.status !== undefined) hostPatch.status = patch.status;
+    if (Object.keys(hostPatch).length > 0) {
+      hostPatch.updatedAt = serverTimestamp();
+      await updateDoc(doc(db, 'liveSessions', safeId), hostPatch);
+    }
+
+    const statsPatch: Record<string, unknown> = {};
+    if (typeof patch.viewersCount === 'number' && patch.viewersCount >= 0) {
+      statsPatch.viewersCount = Math.floor(patch.viewersCount);
+    }
+    if (typeof patch.likesCount === 'number' && patch.likesCount >= 0) {
+      statsPatch.likesCount = Math.floor(patch.likesCount);
+    }
+    if (Object.keys(statsPatch).length > 0) {
+      statsPatch.updatedAt = serverTimestamp();
+      await updateDoc(doc(db, 'liveSessions', safeId), statsPatch);
+    }
+  } catch {
+    // non-fatal if doc doesn't exist or user lacks host/verified rule
+  }
+}
+
+export function subscribeActiveLiveSessionsFirestore(
+  cb: (sessions: FirestoreLiveSessionRecord[]) => void
+): () => void {
+  if (!auth.currentUser) return () => {};
+  try {
+    const q = query(collection(db, 'liveSessions'), where('status', '==', 'live'), limit(50));
+    return onSnapshot(
+      q,
+      (snap) => {
+        const list: FirestoreLiveSessionRecord[] = snap.docs.map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            hostUid: String(data.hostUid || ''),
+            hostName: String(data.hostName || 'Creator'),
+            channelName: String(data.channelName || `live_${d.id}`),
+            title: String(data.title || 'Live'),
+            coverUrl: typeof data.coverUrl === 'string' ? data.coverUrl : undefined,
+            category: data.category === 'Following' ? 'Following' : 'Popular',
+            status: data.status === 'ended' ? 'ended' : 'live',
+            viewersCount: Math.max(1, Number(data.viewersCount || 1)),
+            likesCount: Math.max(0, Number(data.likesCount || 0)),
+          };
+        });
+        cb(list);
+      },
+      () => {
+        // non-fatal listener error
+      }
+    );
+  } catch {
+    return () => {};
   }
 }
 
@@ -444,5 +547,77 @@ export async function createRoomFirestore(params: {
     });
   } catch {
     // non-fatal
+  }
+}
+
+export async function updateRoomFirestore(
+  roomId: string,
+  patch: {
+    title?: string;
+    announcement?: string;
+    chatEnabled?: boolean;
+    giftsEnabled?: boolean;
+    backgroundTheme?: 'Royal' | 'Luxury' | 'Neon' | 'Nature' | 'Galaxy';
+    backgroundUrl?: string;
+    status?: 'active' | 'closed';
+  }
+): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (!uid || !roomId) return;
+  const safeId = roomId.replace(/[^a-zA-Z0-9_-]/g, '_');
+  try {
+    const cleanPatch: Record<string, unknown> = { updatedAt: serverTimestamp() };
+    if (patch.title !== undefined) cleanPatch.title = patch.title.slice(0, 80);
+    if (patch.announcement !== undefined) cleanPatch.announcement = patch.announcement.slice(0, 240);
+    if (typeof patch.chatEnabled === 'boolean') cleanPatch.chatEnabled = patch.chatEnabled;
+    if (typeof patch.giftsEnabled === 'boolean') cleanPatch.giftsEnabled = patch.giftsEnabled;
+    if (patch.backgroundTheme !== undefined) cleanPatch.backgroundTheme = patch.backgroundTheme;
+    if (patch.backgroundUrl !== undefined) {
+      const safeBg = safeFirestoreImageUrl(patch.backgroundUrl);
+      if (safeBg) cleanPatch.backgroundUrl = safeBg;
+    }
+    if (patch.status !== undefined) cleanPatch.status = patch.status;
+    await updateDoc(doc(db, 'rooms', safeId), cleanPatch);
+  } catch {
+    // non-fatal
+  }
+}
+
+export function subscribeActiveRoomsFirestore(
+  cb: (rooms: FirestoreRoomRecord[]) => void
+): () => void {
+  if (!auth.currentUser) return () => {};
+  try {
+    const q = query(collection(db, 'rooms'), where('status', '==', 'active'), limit(50));
+    return onSnapshot(
+      q,
+      (snap) => {
+        const list: FirestoreRoomRecord[] = snap.docs.map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            roomCode: String(data.roomCode || ''),
+            hostUid: String(data.hostUid || ''),
+            hostName: String(data.hostName || 'Host'),
+            channelName: String(data.channelName || `room_${d.id}`),
+            title: String(data.title || 'Party Room'),
+            category: String(data.category || 'Party'),
+            privacy:
+              data.privacy === 'Private' || data.privacy === 'Friends Only'
+                ? data.privacy
+                : 'Public',
+            backgroundTheme: data.backgroundTheme,
+            backgroundUrl: typeof data.backgroundUrl === 'string' ? data.backgroundUrl : undefined,
+            status: data.status === 'closed' ? 'closed' : 'active',
+          };
+        });
+        cb(list);
+      },
+      () => {
+        // non-fatal listener error
+      }
+    );
+  } catch {
+    return () => {};
   }
 }

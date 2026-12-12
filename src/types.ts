@@ -326,6 +326,8 @@ export interface UserProfile {
   level: number;
   equippedFrame: string;
   verified: boolean;
+  isLive?: boolean;
+  inActiveRoom?: boolean;
   followingMe?: boolean;
   badges: string[];
   giftCollection?: { name: string; art: GiftArtId; count: number }[];

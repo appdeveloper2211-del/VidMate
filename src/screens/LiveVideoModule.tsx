@@ -36,18 +36,25 @@ import {
   dispatchLiveAction,
   endLiveStreamApi,
   fetchActiveLiveStreams,
-  joinLiveStreamApi,
+  fetchLiveStreamDetailApi,
+  heartbeatLiveStreamApi,
+  joinLiveStreamWithStatusApi,
   leaveLiveStreamApi,
   searchRegisteredUsersApi,
+  sendBeaconLeaveLive,
   ServerLiveStream,
   ServerUserProfile,
+  subscribeRealtimeEvents,
   SystemRole,
   toggleFollowApi,
 } from '../services/permissionsApi';
 import { agoraService, RtcStatusSnapshot } from '../services/agoraService';
 import {
   createLiveSessionFirestore,
+  FirestoreLiveSessionRecord,
+  subscribeActiveLiveSessionsFirestore,
   toggleFollowInFirestore,
+  updateLiveSessionFirestore,
 } from '../services/firebaseDataService';
 
 interface LiveVideoModuleProps {
@@ -101,11 +108,14 @@ export const LiveVideoScreen: React.FC<LiveVideoModuleProps> = ({
   onViewProfile,
   onImmersiveChange,
 }) => {
+  const effectiveUserId = user.uid || user.id;
   const [categoryTab, setCategoryTab] = useState<'Following' | 'Popular'>('Popular');
   const [streams, setStreams] = useState<ExtendedLiveStream[]>([]);
+  const [fsStreams, setFsStreams] = useState<FirestoreLiveSessionRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [activeStream, setActiveStream] = useState<ExtendedLiveStream | null>(null);
   const [ownStream, setOwnStream] = useState<ExtendedLiveStream | null>(null);
+  const [feedToast, setFeedToast] = useState<string | null>(null);
 
   const [sessionRole, setSessionRole] = useState<SystemRole>('VIEWER');
   const [coHostGrants, setCoHostGrants] = useState<CoHostGrants>({
@@ -116,6 +126,11 @@ export const LiveVideoScreen: React.FC<LiveVideoModuleProps> = ({
     canEditTitle: false,
   });
   const [guestApproved, setGuestApproved] = useState(false);
+
+  const showFeedToast = (msg: string) => {
+    setFeedToast(msg);
+    setTimeout(() => setFeedToast(null), 2400);
+  };
 
   const loadStreams = useCallback(async () => {
     try {
@@ -128,10 +143,25 @@ export const LiveVideoScreen: React.FC<LiveVideoModuleProps> = ({
 
   useEffect(() => {
     void loadStreams();
+    const unsubSse = subscribeRealtimeEvents({
+      onStreamsUpdated: () => void loadStreams(),
+      onStreamUpdated: (data) => {
+        if (data?.isLive === false || data?.stream) {
+          void loadStreams();
+        }
+      },
+    });
+    const unsubFs = subscribeActiveLiveSessionsFirestore((list) => {
+      setFsStreams(list);
+    });
     const timer = setInterval(() => {
       if (!activeStream) void loadStreams();
-    }, 5000);
-    return () => clearInterval(timer);
+    }, 8000);
+    return () => {
+      unsubSse();
+      unsubFs();
+      clearInterval(timer);
+    };
   }, [activeStream, loadStreams]);
 
   useEffect(() => {
@@ -143,7 +173,7 @@ export const LiveVideoScreen: React.FC<LiveVideoModuleProps> = ({
   useEffect(() => {
     if (!externalActiveStream) return;
     const ext = externalActiveStream.stream;
-    const isOwner = externalActiveStream.isOwnBroadcast || ext.hostId === user.id;
+    const isOwner = externalActiveStream.isOwnBroadcast || ext.hostId === effectiveUserId;
     const restored: ExtendedLiveStream = {
       ...ext,
       backendStreamId: ext.id,
@@ -154,16 +184,17 @@ export const LiveVideoScreen: React.FC<LiveVideoModuleProps> = ({
     setOwnStream(isOwner ? restored : null);
     setActiveStream(restored);
     onClearExternalStream?.();
-  }, [externalActiveStream, onClearExternalStream, user.id]);
+  }, [externalActiveStream, onClearExternalStream, effectiveUserId]);
 
   // Start Host Live Broadcast
   const handleStartBroadcast = async () => {
     onClearMinimizedSession?.();
+    void agoraService.resumeAudioPlayback();
     await agoraService.leaveAudioRoom();
     await agoraService.leaveVideoLive();
 
     await createBackendSession({
-      userId: user.id,
+      userId: effectiveUserId,
       username: user.name,
       avatar: user.avatar,
       role: 'HOST',
@@ -174,33 +205,21 @@ export const LiveVideoScreen: React.FC<LiveVideoModuleProps> = ({
       `${user.name}'s Live`,
       'Crimson Studio',
       categoryTab
-    );
-    const backendStreamId = created?.id || `stream-${Date.now()}`;
+    ).catch(() => null);
+    if (!created) {
+      showFeedToast('Unable to start live room on server. Please try again.');
+      return;
+    }
 
-    const hostStream: ExtendedLiveStream = {
-      id: backendStreamId,
-      backendStreamId,
-      hostId: user.id,
-      hostName: user.name,
-      avatar: user.avatar || DEFAULT_AVATAR_SVG,
-      thumbnail: user.avatar || DEFAULT_AVATAR_SVG,
-      viewers: '1',
-      viewerCount: 1,
-      category: categoryTab,
-      feedBucket: categoryTab,
-      title: created?.title || `${user.name}'s Live`,
-      level: user.level,
-      vipLevel: user.vipLevel,
-      channelName: created?.channelName || `live_${backendStreamId}`,
-      isLive: true,
-    };
+    const hostStream = mapServerStream(created);
 
     void createLiveSessionFirestore({
-      sessionId: backendStreamId,
-      hostName: user.name,
-      channelName: hostStream.channelName || `live_${backendStreamId}`,
+      sessionId: hostStream.backendStreamId,
+      hostName: hostStream.hostName,
+      channelName: hostStream.channelName || `live_${hostStream.backendStreamId}`,
       title: hostStream.title,
       category: categoryTab,
+      coverUrl: hostStream.avatar,
     });
 
     setSessionRole('HOST');
@@ -212,13 +231,14 @@ export const LiveVideoScreen: React.FC<LiveVideoModuleProps> = ({
   // Join another person's broadcast strictly as VIEWER unless actual Host owner
   const handleWatchStream = async (stream: ExtendedLiveStream) => {
     onClearMinimizedSession?.();
+    void agoraService.resumeAudioPlayback();
     await agoraService.leaveAudioRoom();
     await agoraService.leaveVideoLive();
 
     const isOwner = stream.hostId === user.id || (Boolean(user.uid) && stream.hostId === user.uid);
     const targetRole: SystemRole = isOwner ? 'HOST' : 'VIEWER';
     await createBackendSession({
-      userId: user.id,
+      userId: effectiveUserId,
       username: user.name,
       avatar: user.avatar,
       role: targetRole,
@@ -232,12 +252,22 @@ export const LiveVideoScreen: React.FC<LiveVideoModuleProps> = ({
       guestApproved: isOwner,
     }).catch(() => {});
 
-    await joinLiveStreamApi(stream.backendStreamId).catch(() => null);
+    const joinRes = await joinLiveStreamWithStatusApi(stream.backendStreamId).catch(() => ({
+      ok: false,
+      status: 500,
+      error: 'Network error joining stream',
+    }));
+    if (!joinRes.ok) {
+      showFeedToast(joinRes.error || 'This live broadcast has ended.');
+      void loadStreams();
+      return;
+    }
 
+    const joinedStream = joinRes.stream ? mapServerStream(joinRes.stream) : stream;
     setSessionRole(targetRole);
     setGuestApproved(isOwner);
-    setOwnStream(isOwner ? stream : null);
-    setActiveStream(stream);
+    setOwnStream(isOwner ? joinedStream : null);
+    setActiveStream(joinedStream);
   };
 
   if (activeStream) {
@@ -256,7 +286,7 @@ export const LiveVideoScreen: React.FC<LiveVideoModuleProps> = ({
           if (nextGrants) setCoHostGrants(nextGrants);
           if (typeof nextGuestApproved === 'boolean') setGuestApproved(nextGuestApproved);
           await createBackendSession({
-            userId: user.id,
+            userId: effectiveUserId,
             username: user.name,
             avatar: user.avatar,
             role: nextRole,
@@ -266,7 +296,7 @@ export const LiveVideoScreen: React.FC<LiveVideoModuleProps> = ({
           }).catch(() => {});
         }}
         onMinimize={() => {
-          const isOwner = sessionRole === 'HOST' && (Boolean(ownStream) || activeStream.hostId === user.id);
+          const isOwner = sessionRole === 'HOST' && (Boolean(ownStream) || activeStream.hostId === effectiveUserId);
           onMinimizeLive?.(activeStream, isOwner);
           setActiveStream(null);
         }}
@@ -283,7 +313,30 @@ export const LiveVideoScreen: React.FC<LiveVideoModuleProps> = ({
     );
   }
 
-  const visibleStreams = streams.filter(
+  const mergedStreams: ExtendedLiveStream[] = [...streams];
+  for (const fs of fsStreams) {
+    if (!mergedStreams.some((s) => s.id === fs.id || s.channelName === fs.channelName)) {
+      mergedStreams.push({
+        id: fs.id,
+        backendStreamId: fs.id,
+        hostId: fs.hostUid,
+        hostName: fs.hostName,
+        avatar: fs.coverUrl || DEFAULT_AVATAR_SVG,
+        thumbnail: fs.coverUrl || DEFAULT_AVATAR_SVG,
+        viewers: fs.viewersCount >= 1000 ? `${(fs.viewersCount / 1000).toFixed(1)}K` : String(fs.viewersCount),
+        viewerCount: fs.viewersCount,
+        category: fs.category,
+        feedBucket: fs.category,
+        title: fs.title,
+        level: 0,
+        vipLevel: 0,
+        channelName: fs.channelName,
+        isLive: true,
+      });
+    }
+  }
+
+  const visibleStreams = mergedStreams.filter(
     (s) => categoryTab === 'Popular' || s.feedBucket === 'Following'
   );
 
@@ -430,6 +483,11 @@ export const LiveVideoScreen: React.FC<LiveVideoModuleProps> = ({
           </div>
         )}
       </div>
+      {feedToast && (
+        <div className="absolute top-14 left-1/2 -translate-x-1/2 z-50 px-4 py-1.5 rounded-full vm-gloss-gold text-xs font-extrabold shadow-lg whitespace-nowrap">
+          {feedToast}
+        </div>
+      )}
     </div>
   );
 };
@@ -471,14 +529,20 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
   onNavigate,
   onViewProfile,
 }) => {
-  const isHost = sessionRole === 'HOST' && (isOwnBroadcast || stream.hostId === user.id || (Boolean(user.uid) && stream.hostId === user.uid));
+  const effectiveUserId = user.uid || user.id;
+  const isHost =
+    sessionRole === 'HOST' &&
+    (isOwnBroadcast || stream.hostId === user.id || (Boolean(user.uid) && stream.hostId === user.uid));
   const isApprovedGuest = sessionRole === 'GUEST' && guestApproved;
   const canManageGuests = isHost || (sessionRole === 'CO_HOST' && coHostGrants.canManageGuests);
 
   const [liveActive, setLiveActive] = useState(stream.isLive !== false);
   const [liveTitle, setLiveTitle] = useState(stream.title);
+  const [hostName, setHostName] = useState(stream.hostName);
+  const [hostAvatar, setHostAvatar] = useState(stream.avatar || DEFAULT_AVATAR_SVG);
   const [cameraOn, setCameraOn] = useState(true);
   const [micOn, setMicOn] = useState(true);
+  const [hostMicOn, setHostMicOn] = useState(true);
   const [speakerMuted, setSpeakerMuted] = useState(false);
   const [cameraFront, setCameraFront] = useState(true);
   const [localPreviewActive, setLocalPreviewActive] = useState(false);
@@ -489,6 +553,7 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
   const liveVideoContainerRef = useRef<HTMLDivElement | null>(null);
   const liveGuestSelfRef = useRef<HTMLDivElement | null>(null);
   const minimizingRef = useRef(false);
+  const exitedRef = useRef(false);
   const [rtcSnapshot, setRtcSnapshot] = useState<RtcStatusSnapshot | null>(null);
 
   const [following, setFollowing] = useState(false);
@@ -608,15 +673,15 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
     }
   }, [cameraOn, guestCamOn, isHost, isApprovedGuest, rtcSnapshot?.remoteCount, localPreviewActive]);
 
-  // Poll live stream state from server so comments, guest approvals, camera/flip state, viewer count, and host-end stay real
+  // Subscribe to SSE real-time stream updates + fallback poll + 15s heartbeat + reliable viewer leave cleanup
   useEffect(() => {
     let cancelled = false;
-    const syncStream = async () => {
-      const list = await fetchActiveLiveStreams();
+
+    const applySnapshot = (found: ServerLiveStream) => {
       if (cancelled) return;
-      const found = list.find((s) => s.id === stream.backendStreamId);
-      if (!found || !found.isLive) {
-        if (!isHost && liveActive) {
+      if (!found.isLive) {
+        if (!isHost && liveActive && !exitedRef.current) {
+          exitedRef.current = true;
           setLiveActive(false);
           notify('Host ended the live broadcast');
           setTimeout(() => onExit(), 1200);
@@ -625,26 +690,79 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
       }
       setViewerCount(Math.max(1, found.viewers || 1));
       setLiveTitle(found.title);
+      if (found.hostName) setHostName(found.hostName);
+      if (found.hostAvatar) setHostAvatar(found.hostAvatar);
       setComments(found.comments || []);
       setGuestRequests(found.guestRequests || []);
       setActiveGuests(found.approvedGuests || []);
+      setHostMicOn(found.hostMicOn !== false);
       if (!isHost) {
         setCameraOn(found.hostCamOn !== false);
         setCameraFront(found.cameraFacing !== 'environment');
       }
-      const amGuest = found.approvedGuests.some((g) => g.userId === user.id);
+      const amGuest = found.approvedGuests.some((g) => g.userId === effectiveUserId);
       if (amGuest && !guestApproved && !isHost) {
         onGuestApprovedChange(true);
         void onRoleChange('GUEST', undefined, true);
+      } else if (!amGuest && guestApproved && !isHost) {
+        onGuestApprovedChange(false);
+        void onRoleChange('VIEWER', undefined, false);
       }
     };
+
+    const syncStream = async () => {
+      const found = await fetchLiveStreamDetailApi(stream.backendStreamId);
+      if (cancelled) return;
+      if (!found || !found.isLive) {
+        if (!isHost && liveActive && !exitedRef.current) {
+          exitedRef.current = true;
+          setLiveActive(false);
+          notify('Host ended the live broadcast');
+          setTimeout(() => onExit(), 1200);
+        }
+        return;
+      }
+      applySnapshot(found);
+    };
+
     void syncStream();
-    const timer = setInterval(() => void syncStream(), 3000);
+
+    const unsubSse = subscribeRealtimeEvents({
+      onStreamUpdated: (data) => {
+        if (data?.streamId !== stream.backendStreamId) return;
+        if (data.stream) {
+          applySnapshot(data.stream as ServerLiveStream);
+        } else {
+          void syncStream();
+        }
+      },
+    });
+
+    const syncTimer = setInterval(() => void syncStream(), 6000);
+    const hbTimer = setInterval(() => {
+      void heartbeatLiveStreamApi(stream.backendStreamId);
+    }, 15000);
+
+    const onPageHide = () => {
+      if (!isHost && !minimizingRef.current) {
+        sendBeaconLeaveLive(stream.backendStreamId);
+      }
+    };
+    window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('beforeunload', onPageHide);
+
     return () => {
       cancelled = true;
-      clearInterval(timer);
+      unsubSse();
+      clearInterval(syncTimer);
+      clearInterval(hbTimer);
+      window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('beforeunload', onPageHide);
+      if (!isHost && !minimizingRef.current && !exitedRef.current) {
+        void leaveLiveStreamApi(stream.backendStreamId).catch(() => {});
+      }
     };
-  }, [stream.backendStreamId, isHost, liveActive, user.id, guestApproved]);
+  }, [stream.backendStreamId, isHost, liveActive, effectiveUserId, guestApproved]);
 
   useEffect(() => {
     if (activeSheet === 'guests' && canManageGuests) {
@@ -708,16 +826,20 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
   };
 
   const handleViewerLeave = async () => {
+    exitedRef.current = true;
     await leaveLiveStreamApi(stream.backendStreamId).catch(() => {});
     onExit();
   };
 
   const handleHostEndConfirmed = async () => {
+    exitedRef.current = true;
     const res = await endLiveStreamApi(stream.backendStreamId);
     if (!res.ok) {
+      exitedRef.current = false;
       notify(res.error || 'Only the host can end this broadcast');
       return;
     }
+    void updateLiveSessionFirestore(stream.backendStreamId, { status: 'ended' });
     setLiveActive(false);
     setActiveSheet(null);
     notify('Broadcast ended');
@@ -727,14 +849,20 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
   const formatCompact = (n: number) =>
     n >= 1000 ? `${(n / 1000).toFixed(1)}K` : String(n);
 
+  const showStageFallbackImg =
+    cameraOn &&
+    (isHost
+      ? !localPreviewActive
+      : !rtcSnapshot?.hostRemoteVideoActive && (rtcSnapshot?.remoteCount || 0) === 0);
+
   return (
     <div className="relative flex-1 flex flex-col bg-black overflow-hidden select-none">
       {/* FULL-SCREEN LIVE VIDEO LAYER (Video container stays mounted so toggling Camera Off -> On never loses track) */}
       <div className="absolute inset-0 z-0 overflow-hidden bg-[#090205]">
-        {cameraOn && !localPreviewActive && (rtcSnapshot?.remoteCount || 0) === 0 && (
+        {showStageFallbackImg && (
           <img
-            src={stream.thumbnail}
-            alt={stream.hostName}
+            src={hostAvatar || stream.thumbnail}
+            alt={hostName}
             referrerPolicy="no-referrer"
             className={`w-full h-full object-cover ${!cameraFront ? 'scale-x-[-1]' : ''}`}
           />
@@ -800,15 +928,15 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
               className="flex items-center gap-1.5 min-w-0 text-left"
             >
               <img
-                src={stream.avatar || DEFAULT_AVATAR_SVG}
-                alt={stream.hostName}
+                src={hostAvatar || DEFAULT_AVATAR_SVG}
+                alt={hostName}
                 referrerPolicy="no-referrer"
                 className="w-8 h-8 rounded-full object-cover border border-[#F5B82E]"
               />
               <div className="min-w-0 pr-1">
                 <div className="flex items-center gap-1">
                   <span className="text-[11px] font-bold text-white truncate max-w-[82px]">
-                    {stream.hostName}
+                    {hostName}
                   </span>
                   <VerifiedBadge className="w-3 h-3" />
                 </div>
@@ -931,6 +1059,12 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
                 ? 'Connecting Agora...'
                 : sessionRole}
             </span>
+            {!isHost && !hostMicOn && (
+              <span className="px-2 py-0.5 rounded-full bg-red-950/85 border border-red-400/50 text-[9px] font-bold text-red-200 inline-flex items-center gap-1">
+                <MicOff className="w-2.5 h-2.5" />
+                Host Muted
+              </span>
+            )}
             {rtcSnapshot?.autoplayBlocked && (
               <button
                 type="button"
@@ -992,7 +1126,7 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
             </div>
           )}
           {activeGuests
-            .filter((g) => g.userId !== user.id)
+            .filter((g) => g.userId !== effectiveUserId)
             .map((g) => (
               <div
                 key={g.userId}
@@ -1214,9 +1348,12 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
             type="button"
             onClick={async () => {
               const next = !micOn;
-              setMicOn(next);
-              void agoraService.setLiveMicEnabled(next);
-              await runServerLiveAction('toggle_mic', { enabled: next });
+              const micRes = await agoraService.setLiveMicEnabled(next);
+              if (micRes.error && next) {
+                notify(micRes.error);
+              }
+              setMicOn(micRes.enabled);
+              await runServerLiveAction('toggle_mic', { enabled: micRes.enabled });
             }}
             className="flex flex-col items-center gap-0.5"
           >

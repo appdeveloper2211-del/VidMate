@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import crypto from 'crypto';
+import fs from 'fs';
 import express, { Request, Response, NextFunction } from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -64,6 +65,8 @@ export interface ServerLiveStream {
   mutedUsers: string[];
   blockedUsers: string[];
   comments: Array<{ id: string; user: string; text: string; badge?: string; isGift?: boolean; giftCombo?: number }>;
+  viewerHeartbeats?: Record<string, number>;
+  hostLastHeartbeatAt?: number;
 }
 
 export interface ServerRoomMember {
@@ -144,6 +147,8 @@ export interface ServerRoom {
   mutedUsers: string[];
   bannedUsers: string[];
   ludoState: ServerLudoState;
+  memberHeartbeats?: Record<string, number>;
+  hostLastHeartbeatAt?: number;
 }
 
 export interface ServerUserProfile {
@@ -169,6 +174,8 @@ export interface ServerUserProfile {
   profilePoints: number;
   verified: boolean;
   isTestSandbox?: boolean;
+  isLive?: boolean;
+  inActiveRoom?: boolean;
   nameUpdatedAt?: number;
   handleUpdatedAt?: number;
   updatedAt: string;
@@ -335,6 +342,7 @@ export interface CreateAppOptions {
   verifyFirebaseToken?: (
     idToken: string
   ) => Promise<{ uid: string; email?: string; name?: string; picture?: string }>;
+  persistencePath?: string | null;
 }
 
 export interface ServerGameRound {
@@ -405,7 +413,8 @@ export function createApp(options: CreateAppOptions = {}) {
       };
     });
 
-  // Clean in-memory runtime stores — ZERO fake/demo seeded users, streams, rooms, messages, or coins
+  // Runtime stores backed by optional durable atomic disk persistence
+  const persistencePath = options.persistencePath ?? null;
   const sessions = new Map<string, SessionRecord>();
   const auditLogs: AuditEntry[] = [];
   const recordAudit = recordAuditFactory(auditLogs);
@@ -573,12 +582,166 @@ export function createApp(options: CreateAppOptions = {}) {
     }
   >();
 
+  // ==========================================
+  // DURABLE ATOMIC PERSISTENCE & REAL-TIME SSE
+  // ==========================================
+  let persistTimer: NodeJS.Timeout | null = null;
+  const sseClients = new Set<Response>();
+
+  function loadPersistedState() {
+    if (!persistencePath) return;
+    try {
+      if (!fs.existsSync(persistencePath)) return;
+      const raw = fs.readFileSync(persistencePath, 'utf8');
+      if (!raw.trim()) return;
+      const parsed = JSON.parse(raw) as Record<string, any>;
+      if (Array.isArray(parsed.profiles)) {
+        for (const [k, v] of parsed.profiles) {
+          if (k && v) serverProfiles.set(k, v);
+        }
+      }
+      if (Array.isArray(parsed.reservedHandles)) {
+        for (const [k, v] of parsed.reservedHandles) {
+          if (k && v) reservedHandles.set(k, v);
+        }
+      }
+      if (Array.isArray(parsed.followEdges)) {
+        for (const [k, arr] of parsed.followEdges) {
+          if (k && Array.isArray(arr)) followEdges.set(k, new Set(arr));
+        }
+      }
+      if (Array.isArray(parsed.followersIndex)) {
+        for (const [k, arr] of parsed.followersIndex) {
+          if (k && Array.isArray(arr)) followersIndex.set(k, new Set(arr));
+        }
+      }
+      if (Array.isArray(parsed.wallets)) {
+        for (const [k, v] of parsed.wallets) {
+          if (k && v) serverWallets.set(k, v);
+        }
+      }
+      if (Array.isArray(parsed.gameHistory)) {
+        for (const [k, v] of parsed.gameHistory) {
+          if (k && Array.isArray(v)) gameHistoryStore.set(k, v);
+        }
+      }
+      if (Array.isArray(parsed.inboxThreads)) {
+        for (const [k, v] of parsed.inboxThreads) {
+          if (k && v) inboxThreads.set(k, v);
+        }
+      }
+      if (Array.isArray(parsed.notifications)) {
+        for (const [k, v] of parsed.notifications) {
+          if (k && Array.isArray(v)) serverNotifications.set(k, v);
+        }
+      }
+      if (Array.isArray(parsed.videos)) {
+        for (const [k, v] of parsed.videos) {
+          if (k && v) serverVideos.set(k, v);
+        }
+      }
+      if (Array.isArray(parsed.liveStreams)) {
+        const now = Date.now();
+        for (const [k, v] of parsed.liveStreams) {
+          if (k && v && v.isLive) {
+            v.hostLastHeartbeatAt = v.hostLastHeartbeatAt || now;
+            liveStreams.set(k, v);
+          }
+        }
+      }
+      if (Array.isArray(parsed.rooms)) {
+        const now = Date.now();
+        for (const [k, v] of parsed.rooms) {
+          if (k && v && v.status === 'active') {
+            v.hostLastHeartbeatAt = v.hostLastHeartbeatAt || now;
+            roomsStore.set(k, v);
+          }
+        }
+      }
+      if (Array.isArray(parsed.sessions)) {
+        for (const [k, v] of parsed.sessions) {
+          if (k && v) sessions.set(k, v);
+        }
+      }
+    } catch (err) {
+      console.error('Failed to load persisted store:', err);
+    }
+  }
+
+  function flushPersistedStateNow() {
+    if (!persistencePath) return;
+    if (persistTimer) {
+      clearTimeout(persistTimer);
+      persistTimer = null;
+    }
+    try {
+      const dir = path.dirname(persistencePath);
+      fs.mkdirSync(dir, { recursive: true });
+      const payload = JSON.stringify({
+        profiles: Array.from(serverProfiles.entries()),
+        reservedHandles: Array.from(reservedHandles.entries()),
+        followEdges: Array.from(followEdges.entries()).map(([k, s]) => [k, Array.from(s)]),
+        followersIndex: Array.from(followersIndex.entries()).map(([k, s]) => [k, Array.from(s)]),
+        wallets: Array.from(serverWallets.entries()),
+        gameHistory: Array.from(gameHistoryStore.entries()),
+        inboxThreads: Array.from(inboxThreads.entries()),
+        notifications: Array.from(serverNotifications.entries()),
+        videos: Array.from(serverVideos.entries()),
+        liveStreams: Array.from(liveStreams.entries()).filter(([, s]) => s.isLive),
+        rooms: Array.from(roomsStore.entries()).filter(([, r]) => r.status === 'active'),
+        sessions: Array.from(sessions.entries()).slice(-500),
+      });
+      const tmpPath = `${persistencePath}.${process.pid}.tmp`;
+      fs.writeFileSync(tmpPath, payload, 'utf8');
+      fs.renameSync(tmpPath, persistencePath);
+    } catch (err) {
+      console.error('Failed to persist store:', err);
+    }
+  }
+
+  function schedulePersist(immediate = false) {
+    if (!persistencePath) return;
+    if (immediate) {
+      flushPersistedStateNow();
+      return;
+    }
+    if (persistTimer) return;
+    persistTimer = setTimeout(() => {
+      persistTimer = null;
+      flushPersistedStateNow();
+    }, 120);
+    persistTimer.unref();
+  }
+
+  function broadcastRealtimeEvent(eventType: string, data: Record<string, unknown> = {}) {
+    if (sseClients.size === 0) return;
+    const msg = `event: ${eventType}\ndata: ${JSON.stringify(data)}\n\n`;
+    sseClients.forEach((clientRes) => {
+      try {
+        clientRes.write(msg);
+      } catch {
+        sseClients.delete(clientRes);
+      }
+    });
+  }
+
+  loadPersistedState();
+
   function getOrCreateProfile(userId: string, usernameFallback?: string, avatarFallback?: string): ServerUserProfile {
     const sb = sandboxProfiles.get(userId);
     if (sb) return sb;
     let profile = serverProfiles.get(userId);
+    const cleanFallbackName =
+      usernameFallback && usernameFallback.trim() && usernameFallback.trim() !== 'VidMate User'
+        ? usernameFallback.trim().slice(0, 50)
+        : '';
+    const cleanFallbackAvatar =
+      avatarFallback && avatarFallback.trim() && avatarFallback !== DEFAULT_SVG_AVATAR
+        ? avatarFallback.trim().slice(0, 500)
+        : '';
+
     if (!profile) {
-      const cleanName = (usernameFallback || 'VidMate User').slice(0, 50);
+      const cleanName = cleanFallbackName || 'VidMate User';
       const baseHandle = `@${cleanName.replace(/[^a-zA-Z0-9_]/g, '').toLowerCase() || 'user'}_${userId.slice(-4)}`;
       profile = {
         id: userId,
@@ -586,7 +749,7 @@ export function createApp(options: CreateAppOptions = {}) {
         name: cleanName,
         handle: baseHandle,
         bio: '',
-        avatar: avatarFallback || DEFAULT_SVG_AVATAR,
+        avatar: cleanFallbackAvatar || DEFAULT_SVG_AVATAR,
         coverId: 'royal-red-gold',
         countryCode: 'US',
         city: '',
@@ -606,9 +769,169 @@ export function createApp(options: CreateAppOptions = {}) {
       };
       serverProfiles.set(userId, profile);
       reservedHandles.set(baseHandle.toLowerCase(), userId);
+      schedulePersist();
+    } else {
+      let updated = false;
+      if (cleanFallbackName && (!profile.name || profile.name === 'VidMate User')) {
+        profile.name = cleanFallbackName;
+        updated = true;
+      }
+      if (cleanFallbackAvatar && (!profile.avatar || profile.avatar === DEFAULT_SVG_AVATAR)) {
+        profile.avatar = cleanFallbackAvatar;
+        updated = true;
+      }
+      if (updated) {
+        profile.updatedAt = new Date().toISOString();
+        schedulePersist();
+      }
     }
     return profile;
   }
+
+  function enrichStream(stream: ServerLiveStream): ServerLiveStream {
+    const hostProf = serverProfiles.get(stream.hostId) || sandboxProfiles.get(stream.hostId);
+    const { viewerHeartbeats: _vh, hostLastHeartbeatAt: _hb, ...publicFields } = stream;
+    return {
+      ...publicFields,
+      hostName: hostProf?.name || stream.hostName,
+      hostAvatar: hostProf?.avatar || stream.hostAvatar || DEFAULT_SVG_AVATAR,
+      level: hostProf?.level ?? stream.level,
+      vipLevel: hostProf?.vipLevel ?? stream.vipLevel,
+      approvedGuests: stream.approvedGuests.map((g) => {
+        const gp = serverProfiles.get(g.userId) || sandboxProfiles.get(g.userId);
+        return {
+          ...g,
+          username: gp?.name || g.username,
+          avatar: gp?.avatar || g.avatar || DEFAULT_SVG_AVATAR,
+        };
+      }),
+    };
+  }
+
+  function enrichRoom(room: ServerRoom): ServerRoom {
+    const hostProf = serverProfiles.get(room.hostId) || sandboxProfiles.get(room.hostId);
+    const { memberHeartbeats: _mh, hostLastHeartbeatAt: _hb, ...publicFields } = room;
+    return {
+      ...publicFields,
+      hostName: hostProf?.name || room.hostName,
+      hostAvatar: hostProf?.avatar || room.hostAvatar || DEFAULT_SVG_AVATAR,
+      hostLevel: hostProf?.level ?? room.hostLevel,
+      vipLevel: hostProf?.vipLevel ?? room.vipLevel,
+      members: room.members.map((m) => {
+        const mp = serverProfiles.get(m.id) || sandboxProfiles.get(m.id);
+        return {
+          ...m,
+          name: mp?.name || m.name,
+          avatar: mp?.avatar || m.avatar || DEFAULT_SVG_AVATAR,
+        };
+      }),
+      seats: room.seats.map((s) => {
+        if (!s.occupantId) return s;
+        const sp = serverProfiles.get(s.occupantId) || sandboxProfiles.get(s.occupantId);
+        return {
+          ...s,
+          occupantName: sp?.name || s.occupantName,
+          occupantAvatar: sp?.avatar || s.occupantAvatar || DEFAULT_SVG_AVATAR,
+        };
+      }),
+    };
+  }
+
+  const VIEWER_STALE_MS = 60_000;
+  const HOST_STALE_MS = 5 * 60_000;
+
+  function pruneStaleStreamsAndRooms(now = Date.now()): boolean {
+    let changed = false;
+
+    liveStreams.forEach((stream) => {
+      if (!stream.isLive) return;
+      if (
+        !stream.id.startsWith('live_sandbox_') &&
+        stream.hostLastHeartbeatAt &&
+        now - stream.hostLastHeartbeatAt > HOST_STALE_MS
+      ) {
+        stream.isLive = false;
+        stream.approvedGuests = [];
+        stream.guestRequests = [];
+        changed = true;
+        broadcastRealtimeEvent('stream_updated', { streamId: stream.id, isLive: false });
+        return;
+      }
+      if (stream.viewerHeartbeats) {
+        const prevCount = stream.viewerIds.length;
+        stream.viewerIds = stream.viewerIds.filter((vid) => {
+          if (vid === stream.hostId) return true;
+          const lastSeen = stream.viewerHeartbeats?.[vid];
+          if (!lastSeen) return true;
+          return now - lastSeen <= VIEWER_STALE_MS;
+        });
+        if (stream.viewerIds.length !== prevCount) {
+          Object.keys(stream.viewerHeartbeats).forEach((vid) => {
+            if (!stream.viewerIds.includes(vid)) {
+              delete stream.viewerHeartbeats![vid];
+            }
+          });
+          stream.approvedGuests = stream.approvedGuests.filter((g) => stream.viewerIds.includes(g.userId));
+          stream.guestRequests = stream.guestRequests.filter((r) => stream.viewerIds.includes(r.userId));
+          stream.viewers = Math.max(1, stream.viewerIds.length);
+          changed = true;
+          broadcastRealtimeEvent('stream_updated', { streamId: stream.id, isLive: stream.isLive });
+        }
+      }
+    });
+
+    roomsStore.forEach((room) => {
+      if (room.status !== 'active') return;
+      if (
+        !room.id.startsWith('room_sandbox_') &&
+        room.hostLastHeartbeatAt &&
+        now - room.hostLastHeartbeatAt > HOST_STALE_MS
+      ) {
+        room.status = 'closed';
+        room.membersCount = 0;
+        changed = true;
+        broadcastRealtimeEvent('room_updated', { roomId: room.id, status: 'closed' });
+        return;
+      }
+      if (room.memberHeartbeats) {
+        const prevLen = room.members.length;
+        const keptMembers = room.members.filter((m) => {
+          if (m.id === room.hostId) return true;
+          const lastSeen = room.memberHeartbeats?.[m.id];
+          if (!lastSeen) return true;
+          return now - lastSeen <= VIEWER_STALE_MS;
+        });
+        if (keptMembers.length !== prevLen) {
+          const keptIds = new Set(keptMembers.map((m) => m.id));
+          room.members = keptMembers;
+          room.seats = room.seats.map((s) =>
+            s.occupantId && !keptIds.has(s.occupantId)
+              ? { ...s, occupantId: undefined, occupantName: undefined, occupantAvatar: undefined, occupantLevel: undefined, vipLevel: undefined, muted: false }
+              : s
+          );
+          room.seatRequests = room.seatRequests.filter((r) => keptIds.has(r.userId));
+          room.membersCount = Math.max(0, room.members.length);
+          Object.keys(room.memberHeartbeats).forEach((mid) => {
+            if (!keptIds.has(mid)) delete room.memberHeartbeats![mid];
+          });
+          changed = true;
+          broadcastRealtimeEvent('room_updated', { roomId: room.id, status: room.status });
+        }
+      }
+    });
+
+    if (changed) {
+      broadcastRealtimeEvent('streams_updated', {});
+      broadcastRealtimeEvent('rooms_updated', {});
+      schedulePersist();
+    }
+    return changed;
+  }
+
+  const pruneSweepInterval = setInterval(() => {
+    pruneStaleStreamsAndRooms();
+  }, 20_000);
+  pruneSweepInterval.unref();
 
   function getOrCreateWallet(userId: string) {
     const sbWallet = sandboxWallets.get(userId);
@@ -784,7 +1107,14 @@ export function createApp(options: CreateAppOptions = {}) {
 
   async function requireSession(req: AuthedRequest, res: Response, next: NextFunction) {
     const authHeader = req.headers.authorization || '';
-    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const bodyToken =
+      !bearerToken &&
+      (req.path.endsWith('/leave') || req.path.endsWith('/heartbeat')) &&
+      typeof req.body?.token === 'string'
+        ? req.body.token.trim()
+        : '';
+    const token = bearerToken || bodyToken;
     if (!token) {
       res.status(401).json({ error: 'Unauthorized: Bearer token required' });
       return;
@@ -829,10 +1159,12 @@ export function createApp(options: CreateAppOptions = {}) {
     res.status(401).json({ error: 'Unauthorized: valid session or Firebase ID token required' });
   }
 
-  // CORS
+  // CORS (supports Web, Capacitor https://localhost / capacitor://localhost, and configured domains)
   const allowedList = [
     process.env.APP_URL,
     process.env.RAILWAY_PUBLIC_DOMAIN ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN}` : undefined,
+    'https://localhost',
+    'capacitor://localhost',
     ...(process.env.ALLOWED_ORIGINS || '').split(',').map((s) => s.trim()),
   ].filter(Boolean) as string[];
 
@@ -840,13 +1172,17 @@ export function createApp(options: CreateAppOptions = {}) {
     const origin = req.headers.origin;
     const isProd = process.env.NODE_ENV === 'production';
     const isLocalOrigin = Boolean(
-      origin && (origin.startsWith('http://localhost') || origin.startsWith('http://127.0.0.1'))
+      origin &&
+        (origin.startsWith('http://localhost') ||
+          origin.startsWith('https://localhost') ||
+          origin.startsWith('http://127.0.0.1') ||
+          origin === 'capacitor://localhost')
     );
     const originAllowed = Boolean(
       origin &&
         (isLocalOrigin ||
           allowedList.includes(origin) ||
-          (!isProd && allowedList.length === 0))
+          (!isProd && allowedList.length <= 2))
     );
     if (originAllowed && origin) {
       res.setHeader('Access-Control-Allow-Origin', origin);
@@ -859,6 +1195,31 @@ export function createApp(options: CreateAppOptions = {}) {
       return;
     }
     next();
+  });
+
+  // Real-time Server-Sent Events stream for cross-device live/room/profile sync
+  app.get('/api/events', (req: Request, res: Response) => {
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+    res.write(`event: connected\ndata: ${JSON.stringify({ timestamp: Date.now() })}\n\n`);
+    sseClients.add(res);
+
+    const pingTimer = setInterval(() => {
+      try {
+        res.write(': ping\n\n');
+      } catch {
+        clearInterval(pingTimer);
+        sseClients.delete(res);
+      }
+    }, 25_000);
+    pingTimer.unref();
+
+    req.on('close', () => {
+      clearInterval(pingTimer);
+      sseClients.delete(res);
+    });
   });
 
   app.get('/api/health', (_req: Request, res: Response) => {
@@ -997,6 +1358,7 @@ export function createApp(options: CreateAppOptions = {}) {
     };
     sessions.set(token, record);
     const wallet = ensureTestAccountCoins(rawUserId, verifiedEmail);
+    schedulePersist();
 
     res.json({
       token,
@@ -1279,8 +1641,21 @@ export function createApp(options: CreateAppOptions = {}) {
   // VIDEO LIVE API (Zero PK, Strict Roles)
   // ==========================================
   app.get('/api/live/streams', (_req: Request, res: Response) => {
-    const active = Array.from(liveStreams.values()).filter((s) => s.isLive);
+    pruneStaleStreamsAndRooms();
+    const active = Array.from(liveStreams.values())
+      .filter((s) => s.isLive)
+      .map(enrichStream);
     res.json({ streams: active });
+  });
+
+  app.get('/api/live/streams/:id', (req: Request, res: Response) => {
+    pruneStaleStreamsAndRooms();
+    const stream = liveStreams.get(String(req.params.id));
+    if (!stream || !stream.isLive) {
+      res.status(404).json({ error: 'Active livestream not found' });
+      return;
+    }
+    res.json({ stream: enrichStream(stream) });
   });
 
   app.post('/api/live/streams', requireSession, (req: AuthedRequest, res: Response) => {
@@ -1289,8 +1664,19 @@ export function createApp(options: CreateAppOptions = {}) {
       res.status(403).json({ error: 'Forbidden: Only a Host session can start a broadcast' });
       return;
     }
+    const now = Date.now();
+    // End any stale previous active stream owned by the same host so duplicate zombie cards don't pile up
+    liveStreams.forEach((existing) => {
+      if (existing.isLive && existing.hostId === session.userId) {
+        existing.isLive = false;
+        existing.approvedGuests = [];
+        existing.guestRequests = [];
+        broadcastRealtimeEvent('stream_updated', { streamId: existing.id, isLive: false });
+      }
+    });
+
     const prof = getOrCreateProfile(session.userId, session.username, session.avatar);
-    const id = `stream-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const id = `stream-${now}-${Math.random().toString(36).slice(2, 6)}`;
     const channelName = `live_${id.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
     const stream: ServerLiveStream = {
       id,
@@ -1299,7 +1685,7 @@ export function createApp(options: CreateAppOptions = {}) {
       hostAvatar: prof.avatar,
       channelName,
       category: req.body?.category === 'Following' ? 'Following' : 'Popular',
-      title: String(req.body?.title || 'Live Broadcast').slice(0, 80),
+      title: String(req.body?.title || `${prof.name}'s Live`).slice(0, 80),
       coverTheme: String(req.body?.coverTheme || 'Crimson Studio').slice(0, 40),
       viewers: 1,
       viewerIds: [session.userId],
@@ -1315,10 +1701,16 @@ export function createApp(options: CreateAppOptions = {}) {
       mutedUsers: [],
       blockedUsers: [],
       comments: [],
+      viewerHeartbeats: { [session.userId]: now },
+      hostLastHeartbeatAt: now,
     };
     liveStreams.set(id, stream);
     recordAudit({ userId: session.userId, role: session.role, action: 'start_live', resourceId: id, allowed: true });
-    res.status(201).json({ stream });
+    schedulePersist(true);
+    const enriched = enrichStream(stream);
+    broadcastRealtimeEvent('streams_updated', { streamId: id, action: 'created' });
+    broadcastRealtimeEvent('stream_updated', { streamId: id, isLive: true, stream: enriched });
+    res.status(201).json({ stream: enriched });
   });
 
   app.post('/api/live/streams/:id/join', requireSession, (req: AuthedRequest, res: Response) => {
@@ -1332,16 +1724,47 @@ export function createApp(options: CreateAppOptions = {}) {
       res.status(403).json({ error: 'You are blocked from this livestream' });
       return;
     }
+    const now = Date.now();
+    const prof = getOrCreateProfile(session.userId, session.username, session.avatar);
+    if (!stream.viewerHeartbeats) stream.viewerHeartbeats = {};
+    stream.viewerHeartbeats[session.userId] = now;
+    if (stream.hostId === session.userId) {
+      stream.hostLastHeartbeatAt = now;
+    }
     if (!stream.viewerIds.includes(session.userId)) {
       stream.viewerIds.push(session.userId);
       stream.viewers = Math.max(1, stream.viewerIds.length);
       stream.comments.push({
-        id: `lc-${Date.now()}`,
-        user: session.username,
-        text: `${session.username} joined the live`,
+        id: `lc-${now}-${Math.random().toString(36).slice(2, 5)}`,
+        user: prof.name,
+        text: `${prof.name} joined the live`,
       });
+      if (stream.comments.length > 80) stream.comments.shift();
+      schedulePersist();
+      broadcastRealtimeEvent('streams_updated', { streamId: stream.id, action: 'join' });
     }
-    res.json({ ok: true, stream });
+    const enriched = enrichStream(stream);
+    broadcastRealtimeEvent('stream_updated', { streamId: stream.id, isLive: true, stream: enriched });
+    res.json({ ok: true, stream: enriched });
+  });
+
+  app.post('/api/live/streams/:id/heartbeat', requireSession, (req: AuthedRequest, res: Response) => {
+    const session = req.vmSession!;
+    const stream = liveStreams.get(String(req.params.id));
+    if (!stream || !stream.isLive) {
+      res.status(404).json({ error: 'Active livestream not found' });
+      return;
+    }
+    const now = Date.now();
+    if (!stream.viewerHeartbeats) stream.viewerHeartbeats = {};
+    stream.viewerHeartbeats[session.userId] = now;
+    if (stream.hostId === session.userId) {
+      stream.hostLastHeartbeatAt = now;
+    } else if (!stream.viewerIds.includes(session.userId) && !stream.blockedUsers.includes(session.userId)) {
+      stream.viewerIds.push(session.userId);
+      stream.viewers = Math.max(1, stream.viewerIds.length);
+    }
+    res.json({ ok: true, viewers: stream.viewers, isLive: stream.isLive });
   });
 
   app.post('/api/live/streams/:id/leave', requireSession, (req: AuthedRequest, res: Response) => {
@@ -1356,9 +1779,14 @@ export function createApp(options: CreateAppOptions = {}) {
       return;
     }
     stream.viewerIds = stream.viewerIds.filter((id) => id !== session.userId);
+    if (stream.viewerHeartbeats) delete stream.viewerHeartbeats[session.userId];
     stream.approvedGuests = stream.approvedGuests.filter((g) => g.userId !== session.userId);
     stream.guestRequests = stream.guestRequests.filter((r) => r.userId !== session.userId);
     stream.viewers = Math.max(1, stream.viewerIds.length);
+    schedulePersist();
+    const enriched = enrichStream(stream);
+    broadcastRealtimeEvent('streams_updated', { streamId: stream.id, action: 'leave' });
+    broadcastRealtimeEvent('stream_updated', { streamId: stream.id, isLive: stream.isLive, stream: enriched });
     res.json({ ok: true, isLive: stream.isLive, viewers: stream.viewers });
   });
 
@@ -1385,7 +1813,11 @@ export function createApp(options: CreateAppOptions = {}) {
     stream.approvedGuests = [];
     stream.guestRequests = [];
     recordAudit({ userId: session.userId, role: session.role, action: 'live:end_live', resourceId: stream.id, allowed: true });
-    res.json({ ok: true, stream });
+    schedulePersist(true);
+    const enriched = enrichStream(stream);
+    broadcastRealtimeEvent('streams_updated', { streamId: stream.id, action: 'ended' });
+    broadcastRealtimeEvent('stream_updated', { streamId: stream.id, isLive: false, stream: enriched });
+    res.json({ ok: true, stream: enriched });
   });
 
   app.post('/api/live/streams/:id/action', requireSession, (req: AuthedRequest, res: Response) => {
@@ -1410,6 +1842,12 @@ export function createApp(options: CreateAppOptions = {}) {
       res.status(403).json({ error: check.reason, role: session.role, action });
       return;
     }
+
+    const now = Date.now();
+    if (!stream.viewerHeartbeats) stream.viewerHeartbeats = {};
+    stream.viewerHeartbeats[session.userId] = now;
+    if (stream.hostId === session.userId) stream.hostLastHeartbeatAt = now;
+    const actorProf = getOrCreateProfile(session.userId, session.username, session.avatar);
 
     if (action === 'end_live') {
       stream.isLive = false;
@@ -1438,29 +1876,44 @@ export function createApp(options: CreateAppOptions = {}) {
     }
     if (action === 'comment' && req.body?.text) {
       stream.comments.push({
-        id: `lc-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-        user: session.username,
+        id: `lc-${now}-${Math.random().toString(36).slice(2, 5)}`,
+        user: actorProf.name,
         text: String(req.body.text).slice(0, 300),
       });
       if (stream.comments.length > 80) stream.comments.shift();
+    }
+    if (action === 'gift' && req.body?.giftId) {
+      const gift = giftCatalog.find((g) => g.id === req.body.giftId);
+      if (gift) {
+        stream.comments.push({
+          id: `lc-gift-${now}-${Math.random().toString(36).slice(2, 5)}`,
+          user: actorProf.name,
+          text: `sent ${gift.name}!`,
+          badge: '🎁',
+          isGift: true,
+        });
+        if (stream.comments.length > 80) stream.comments.shift();
+      }
     }
     if (action === 'request_guest') {
       if (!stream.guestRequests.some((r) => r.userId === session.userId)) {
         stream.guestRequests.push({
           userId: session.userId,
-          username: session.username,
-          avatar: session.avatar,
+          username: actorProf.name,
+          avatar: actorProf.avatar,
         });
       }
     }
     if (action === 'accept_guest') {
       const targetId = String(req.body?.targetUserId || '');
-      const targetName = String(req.body?.targetUsername || 'Guest');
+      const targetProf = serverProfiles.get(targetId) || sandboxProfiles.get(targetId);
+      const targetName = targetProf?.name || String(req.body?.targetUsername || 'Guest');
       stream.guestRequests = stream.guestRequests.filter((r) => r.userId !== targetId);
       if (!stream.approvedGuests.some((g) => g.userId === targetId)) {
         stream.approvedGuests.push({
           userId: targetId,
           username: targetName,
+          avatar: targetProf?.avatar || DEFAULT_SVG_AVATAR,
           muted: false,
           camOn: true,
         });
@@ -1498,32 +1951,46 @@ export function createApp(options: CreateAppOptions = {}) {
     if (action === 'block_viewer' && req.body?.targetUserId) {
       const tid = String(req.body.targetUserId);
       if (!stream.blockedUsers.includes(tid)) stream.blockedUsers.push(tid);
+      stream.viewerIds = stream.viewerIds.filter((id) => id !== tid);
+      stream.approvedGuests = stream.approvedGuests.filter((g) => g.userId !== tid);
+      stream.viewers = Math.max(1, stream.viewerIds.length);
     }
 
-    res.json({ ok: true, action, role: session.role, stream });
+    schedulePersist();
+    const enriched = enrichStream(stream);
+    broadcastRealtimeEvent('stream_updated', { streamId: stream.id, isLive: stream.isLive, stream: enriched });
+    if (action === 'end_live' || action === 'update_title') {
+      broadcastRealtimeEvent('streams_updated', { streamId: stream.id, action });
+    }
+    res.json({ ok: true, action, role: session.role, stream: enriched });
   });
 
   // ==========================================
   // PARTY ROOMS API (Zero PK, Backgrounds & Ludo)
   // ==========================================
   app.get('/api/rooms', (_req: Request, res: Response) => {
-    const active = Array.from(roomsStore.values()).filter((r) => r.status === 'active');
+    pruneStaleStreamsAndRooms();
+    const active = Array.from(roomsStore.values())
+      .filter((r) => r.status === 'active')
+      .map(enrichRoom);
     res.json({ rooms: active });
   });
 
   app.get('/api/rooms/:id', requireSession, (req: AuthedRequest, res: Response) => {
+    pruneStaleStreamsAndRooms();
     const room = roomsStore.get(String(req.params.id));
     if (!room || room.status !== 'active') {
       res.status(404).json({ error: 'Active room not found' });
       return;
     }
-    res.json({ room });
+    res.json({ room: enrichRoom(room) });
   });
 
   app.post('/api/rooms', requireSession, (req: AuthedRequest, res: Response) => {
     const session = req.vmSession!;
+    const now = Date.now();
     const prof = getOrCreateProfile(session.userId, session.username, session.avatar);
-    const id = `r-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const id = `r-${now}-${Math.random().toString(36).slice(2, 6)}`;
     const roomCode = String(Math.floor(100000 + Math.random() * 900000));
     const roomType = String(req.body?.roomType || 'Party Room').slice(0, 30);
     const catInput = String(req.body?.category || 'Party');
@@ -1582,7 +2049,7 @@ export function createApp(options: CreateAppOptions = {}) {
       seatRequests: [],
       messages: [
         {
-          id: `rm-sys-${Date.now()}`,
+          id: `rm-sys-${now}`,
           user: prof.name,
           text: `${prof.name} opened this room.`,
           type: 'system',
@@ -1592,10 +2059,16 @@ export function createApp(options: CreateAppOptions = {}) {
       mutedUsers: [],
       bannedUsers: [],
       ludoState: createInitialLudoState(prof.name, session.userId),
+      memberHeartbeats: { [session.userId]: now },
+      hostLastHeartbeatAt: now,
     };
     roomsStore.set(id, room);
     recordAudit({ userId: session.userId, role: session.role, action: 'create_room', resourceId: id, allowed: true });
-    res.status(201).json({ room });
+    schedulePersist(true);
+    const enriched = enrichRoom(room);
+    broadcastRealtimeEvent('rooms_updated', { roomId: id, action: 'created' });
+    broadcastRealtimeEvent('room_updated', { roomId: id, status: 'active', room: enriched });
+    res.status(201).json({ room: enriched });
   });
 
   app.post('/api/rooms/:id/join', requireSession, (req: AuthedRequest, res: Response) => {
@@ -1609,6 +2082,11 @@ export function createApp(options: CreateAppOptions = {}) {
       res.status(403).json({ error: 'Forbidden: You are banned from this room' });
       return;
     }
+    const now = Date.now();
+    if (!room.memberHeartbeats) room.memberHeartbeats = {};
+    room.memberHeartbeats[session.userId] = now;
+    if (room.hostId === session.userId) room.hostLastHeartbeatAt = now;
+
     const prof = getOrCreateProfile(session.userId, session.username, session.avatar);
     const alreadyIn = room.members.find((m) => m.id === session.userId);
     if (!alreadyIn) {
@@ -1623,14 +2101,34 @@ export function createApp(options: CreateAppOptions = {}) {
       });
       room.membersCount = room.members.length;
       room.messages.push({
-        id: `rm-join-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        id: `rm-join-${now}-${Math.random().toString(36).slice(2, 5)}`,
         user: prof.name,
         text: `${prof.name} joined this room.`,
         type: 'system',
       });
       if (room.messages.length > 100) room.messages.shift();
+      schedulePersist();
+      broadcastRealtimeEvent('rooms_updated', { roomId: room.id, action: 'join' });
     }
-    res.json({ ok: true, room });
+    const enriched = enrichRoom(room);
+    broadcastRealtimeEvent('room_updated', { roomId: room.id, status: 'active', room: enriched });
+    res.json({ ok: true, room: enriched });
+  });
+
+  app.post('/api/rooms/:id/heartbeat', requireSession, (req: AuthedRequest, res: Response) => {
+    const session = req.vmSession!;
+    const room = roomsStore.get(String(req.params.id));
+    if (!room || room.status !== 'active') {
+      res.status(404).json({ error: 'Active room not found' });
+      return;
+    }
+    const now = Date.now();
+    if (!room.memberHeartbeats) room.memberHeartbeats = {};
+    room.memberHeartbeats[session.userId] = now;
+    if (room.hostId === session.userId) {
+      room.hostLastHeartbeatAt = now;
+    }
+    res.json({ ok: true, status: room.status, membersCount: room.membersCount });
   });
 
   app.post('/api/rooms/:id/leave', requireSession, (req: AuthedRequest, res: Response) => {
@@ -1641,11 +2139,12 @@ export function createApp(options: CreateAppOptions = {}) {
       return;
     }
     const leavingMember = room.members.find((m) => m.id === session.userId);
+    if (room.memberHeartbeats) delete room.memberHeartbeats[session.userId];
     if (leavingMember) {
       room.members = room.members.filter((m) => m.id !== session.userId);
       room.seats = room.seats.map((s) =>
         s.occupantId === session.userId
-          ? { ...s, occupantId: undefined, occupantName: undefined, occupantAvatar: undefined, occupantLevel: undefined, vipLevel: undefined }
+          ? { ...s, occupantId: undefined, occupantName: undefined, occupantAvatar: undefined, occupantLevel: undefined, vipLevel: undefined, muted: false }
           : s
       );
       room.seatRequests = room.seatRequests.filter((r) => r.userId !== session.userId);
@@ -1657,6 +2156,10 @@ export function createApp(options: CreateAppOptions = {}) {
         type: 'system',
       });
       if (room.messages.length > 100) room.messages.shift();
+      schedulePersist();
+      const enriched = enrichRoom(room);
+      broadcastRealtimeEvent('rooms_updated', { roomId: room.id, action: 'leave' });
+      broadcastRealtimeEvent('room_updated', { roomId: room.id, status: room.status, room: enriched });
     }
     res.json({ ok: true, status: room.status, membersCount: room.membersCount });
   });
@@ -1689,7 +2192,11 @@ export function createApp(options: CreateAppOptions = {}) {
       type: 'system',
     });
     recordAudit({ userId: session.userId, role: session.role, action: 'room:end_room', resourceId: room.id, allowed: true });
-    res.json({ ok: true, room });
+    schedulePersist(true);
+    const enriched = enrichRoom(room);
+    broadcastRealtimeEvent('rooms_updated', { roomId: room.id, action: 'ended' });
+    broadcastRealtimeEvent('room_updated', { roomId: room.id, status: 'closed', room: enriched });
+    res.json({ ok: true, room: enriched });
   });
 
   app.post('/api/rooms/:id/control', requireSession, (req: AuthedRequest, res: Response) => {
@@ -1915,7 +2422,19 @@ export function createApp(options: CreateAppOptions = {}) {
       }
     }
 
-    res.json({ ok: true, action, role: session.role, room });
+    if (room.hostId === session.userId) {
+      room.hostLastHeartbeatAt = Date.now();
+    }
+    if (!room.memberHeartbeats) room.memberHeartbeats = {};
+    room.memberHeartbeats[session.userId] = Date.now();
+
+    schedulePersist();
+    const enriched = enrichRoom(room);
+    broadcastRealtimeEvent('room_updated', { roomId: room.id, status: room.status, room: enriched });
+    if (action === 'update_room' || action === 'accept_seat' || action === 'leave_seat' || action === 'remove_from_seat') {
+      broadcastRealtimeEvent('rooms_updated', { roomId: room.id, action });
+    }
+    res.json({ ok: true, action, role: session.role, room: enriched });
   });
 
   // ==========================================
@@ -1927,6 +2446,16 @@ export function createApp(options: CreateAppOptions = {}) {
     const pool = includeSandbox
       ? [...serverProfiles.values(), ...sandboxProfiles.values()]
       : Array.from(serverProfiles.values()).filter((u) => !u.isTestSandbox);
+    const activeLiveHostIds = new Set(
+      Array.from(liveStreams.values())
+        .filter((s) => s.isLive)
+        .map((s) => s.hostId)
+    );
+    const activeRoomHostIds = new Set(
+      Array.from(roomsStore.values())
+        .filter((r) => r.status === 'active')
+        .map((r) => r.hostId)
+    );
     const list = pool
       .filter((u) => {
         if (!q) return true;
@@ -1936,14 +2465,23 @@ export function createApp(options: CreateAppOptions = {}) {
           u.id.toLowerCase().includes(q)
         );
       })
-      .slice(0, 50);
+      .slice(0, 50)
+      .map((u) => ({
+        ...u,
+        isLive: activeLiveHostIds.has(u.id),
+        inActiveRoom: activeRoomHostIds.has(u.id),
+      }));
     res.json({ users: list });
   });
 
   app.get('/api/profile', requireSession, (req: AuthedRequest, res: Response) => {
     const session = req.vmSession!;
     const profile = getOrCreateProfile(session.userId, session.username, session.avatar);
-    res.json({ profile });
+    const isLive = Array.from(liveStreams.values()).some((s) => s.isLive && s.hostId === session.userId);
+    const inActiveRoom = Array.from(roomsStore.values()).some(
+      (r) => r.status === 'active' && r.hostId === session.userId
+    );
+    res.json({ profile: { ...profile, isLive, inActiveRoom } });
   });
 
   app.get('/api/profile/:targetId', requireSession, (req: AuthedRequest, res: Response) => {
@@ -1955,7 +2493,11 @@ export function createApp(options: CreateAppOptions = {}) {
       return;
     }
     const isFollowing = followEdges.get(session.userId)?.has(targetId) || false;
-    res.json({ profile: target, isFollowing });
+    const isLive = Array.from(liveStreams.values()).some((s) => s.isLive && s.hostId === targetId);
+    const inActiveRoom = Array.from(roomsStore.values()).some(
+      (r) => r.status === 'active' && r.hostId === targetId
+    );
+    res.json({ profile: { ...target, isLive, inActiveRoom }, isFollowing });
   });
 
   app.post('/api/profile/media', requireSession, (req: AuthedRequest, res: Response) => {
@@ -2022,8 +2564,10 @@ export function createApp(options: CreateAppOptions = {}) {
           });
           return;
         }
+        if (existing.name && existing.name !== 'VidMate User') {
+          next.nameUpdatedAt = now;
+        }
         next.name = nextName;
-        next.nameUpdatedAt = now;
       }
     }
 
@@ -2102,6 +2646,9 @@ export function createApp(options: CreateAppOptions = {}) {
       }
     });
 
+    schedulePersist(true);
+    broadcastRealtimeEvent('streams_updated', { hostId: session.userId });
+    broadcastRealtimeEvent('rooms_updated', { hostId: session.userId });
     res.json({ profile: next });
   }
 
@@ -2663,17 +3210,33 @@ export function createApp(options: CreateAppOptions = {}) {
     });
   });
 
+  // Flush durable state whenever wallet, inbox, videos, or games mutate
+  app.use('/api', (req: Request, res: Response, next: NextFunction) => {
+    if (req.method === 'POST' || req.method === 'PUT' || req.method === 'DELETE') {
+      res.on('finish', () => {
+        if (res.statusCode < 400) {
+          schedulePersist();
+        }
+      });
+    }
+    next();
+  });
+
   app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
     res.status(500).json({
       error: process.env.NODE_ENV === 'production' ? 'Internal server error' : err.message,
     });
   });
 
+  (app as express.Express & { flushPersistence?: () => void }).flushPersistence = flushPersistedStateNow;
+
   return app;
 }
 
 async function startServer() {
-  const app = createApp();
+  const defaultStorePath =
+    process.env.DATA_STORE_PATH || path.resolve(__dirname, '.data/vidmate-store.json');
+  const app = createApp({ persistencePath: defaultStorePath });
   const port = Number(process.env.PORT || 3000);
 
   if (process.env.NODE_ENV !== 'production') {
@@ -2697,6 +3260,7 @@ async function startServer() {
 
   const shutdown = (signal: string) => {
     console.log(`Received ${signal}, shutting down VidMate LIVE server cleanly...`);
+    (app as express.Express & { flushPersistence?: () => void }).flushPersistence?.();
     httpServer.close(() => {
       process.exit(0);
     });

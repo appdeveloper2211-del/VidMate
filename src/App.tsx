@@ -61,6 +61,7 @@ import {
 } from './screens/CommerceAndSettingsScreens';
 import { GamesScreen } from './screens/GamesScreen';
 import {
+  consumeRedirectAuthResult,
   getFreshFirebaseIdToken,
   logoutFirebase,
   registerPushMessaging,
@@ -74,10 +75,14 @@ import {
   publishVideoToFirestore,
   saveFcmTokenToFirestore,
   syncUserProfileToFirestore,
+  updateLiveSessionFirestore,
+  updateRoomFirestore,
 } from './services/firebaseDataService';
 import {
   clearBackendSessionToken,
   createBackendSession,
+  endLiveStreamApi,
+  endRoomApi,
   fetchDevSandboxApi,
   fetchInboxThreadsApi,
   fetchOwnProfileApi,
@@ -93,6 +98,7 @@ import {
   spendWalletApi,
   startDmThreadApi,
   topupWalletApi,
+  updateProfileApi,
 } from './services/permissionsApi';
 import { agoraService } from './services/agoraService';
 
@@ -469,15 +475,42 @@ function VidMateAppContent() {
         setThreads(serverThreads);
       }
 
+      const resolvedRealName =
+        fsProfile?.name && fsProfile.name !== 'VidMate User'
+          ? fsProfile.name
+          : fbUser.displayName?.trim() || '';
+      const resolvedRealAvatar =
+        fsProfile?.avatar && fsProfile.avatar !== DEFAULT_AVATAR_SVG
+          ? fsProfile.avatar
+          : fbUser.photoURL?.trim() || '';
+
+      const srvNeedsNameUpgrade =
+        Boolean(resolvedRealName) &&
+        (!ownSrvProfile?.name || ownSrvProfile.name === 'VidMate User');
+      const srvNeedsAvatarUpgrade =
+        Boolean(resolvedRealAvatar) &&
+        (!ownSrvProfile?.avatar || ownSrvProfile.avatar === DEFAULT_AVATAR_SVG);
+
+      let upgradedSrvProfile: ServerUserProfile | null = ownSrvProfile;
+      if (srvNeedsNameUpgrade || srvNeedsAvatarUpgrade) {
+        const upRes = await updateProfileApi(fbUser.uid, {
+          ...(srvNeedsNameUpgrade ? { name: resolvedRealName } : {}),
+          ...(srvNeedsAvatarUpgrade ? { avatar: resolvedRealAvatar } : {}),
+        }).catch(() => null);
+        if (upRes?.ok && upRes.profile) {
+          upgradedSrvProfile = upRes.profile;
+        }
+      }
+
       setUser((prev) => {
         const baseProfile: UserProfile = switchedAccount
           ? {
               ...EMPTY_USER_PROFILE,
               id: fbUser.uid,
               uid: fbUser.uid,
-              name: fbUser.displayName || 'VidMate Creator',
+              name: resolvedRealName || 'VidMate Creator',
               handle: `@user_${fbUser.uid.slice(-5)}`,
-              avatar: fbUser.photoURL || DEFAULT_AVATAR_SVG,
+              avatar: resolvedRealAvatar || DEFAULT_AVATAR_SVG,
             }
           : {
               ...prev,
@@ -486,17 +519,17 @@ function VidMateAppContent() {
             };
 
         let merged: UserProfile = { ...baseProfile };
-        if (fbUser.displayName && (!merged.name || merged.name === EMPTY_USER_PROFILE.name)) {
-          merged.name = fbUser.displayName;
+        if (resolvedRealName && (!merged.name || merged.name === EMPTY_USER_PROFILE.name)) {
+          merged.name = resolvedRealName;
         }
-        if (fbUser.photoURL && (!merged.avatar || merged.avatar === DEFAULT_AVATAR_SVG)) {
-          merged.avatar = fbUser.photoURL;
+        if (resolvedRealAvatar && (!merged.avatar || merged.avatar === DEFAULT_AVATAR_SVG)) {
+          merged.avatar = resolvedRealAvatar;
         }
         if (sessionData?.profile) {
           merged = mergeServerProfile(merged, sessionData.profile);
         }
-        if (ownSrvProfile) {
-          merged = mergeServerProfile(merged, ownSrvProfile);
+        if (upgradedSrvProfile) {
+          merged = mergeServerProfile(merged, upgradedSrvProfile);
         }
         if (fsProfile) {
           merged = mergeServerProfile(merged, {
@@ -588,6 +621,7 @@ function VidMateAppContent() {
     };
 
     void (async () => {
+      await consumeRedirectAuthResult().catch(() => null);
       const restoredUser = await waitForAuthReady().catch(() => null);
       if (cancelled) return;
 
@@ -1070,10 +1104,18 @@ function VidMateAppContent() {
     if (!minimizedSession) return;
     if (minimizedSession.kind === 'room') {
       await agoraService.leaveAudioRoom().catch(() => {});
-      await leaveRoomApi(minimizedSession.room.id).catch(() => {});
+      if (minimizedSession.role === 'host') {
+        await endRoomApi(minimizedSession.room.id).catch(() => {});
+        void updateRoomFirestore(minimizedSession.room.id, { status: 'closed' });
+      } else {
+        await leaveRoomApi(minimizedSession.room.id).catch(() => {});
+      }
     } else {
       await agoraService.leaveVideoLive().catch(() => {});
-      if (!minimizedSession.isOwnBroadcast) {
+      if (minimizedSession.isOwnBroadcast) {
+        await endLiveStreamApi(minimizedSession.stream.id).catch(() => {});
+        void updateLiveSessionFirestore(minimizedSession.stream.id, { status: 'ended' });
+      } else {
         await leaveLiveStreamApi(minimizedSession.stream.id).catch(() => {});
       }
     }

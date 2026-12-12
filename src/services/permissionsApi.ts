@@ -54,6 +54,10 @@ export function getAuthHeader(): string | null {
   return null;
 }
 
+export function getRawAuthToken(): string | null {
+  return activeBearerToken || firebaseIdToken || null;
+}
+
 async function ensureAuthHeader(): Promise<string | null> {
   if (activeBearerToken) return `Bearer ${activeBearerToken}`;
   if (firebaseIdToken) return `Bearer ${firebaseIdToken}`;
@@ -65,6 +69,53 @@ async function ensureAuthHeader(): Promise<string | null> {
     }
   }
   return null;
+}
+
+export interface RealtimeEventHandlers {
+  onStreamsUpdated?: (data: Record<string, unknown>) => void;
+  onStreamUpdated?: (data: Record<string, unknown>) => void;
+  onRoomsUpdated?: (data: Record<string, unknown>) => void;
+  onRoomUpdated?: (data: Record<string, unknown>) => void;
+}
+
+export function subscribeRealtimeEvents(handlers: RealtimeEventHandlers): () => void {
+  if (typeof window === 'undefined' || typeof EventSource === 'undefined') {
+    return () => {};
+  }
+  let es: EventSource | null = null;
+  try {
+    es = new EventSource(apiUrl('/api/events'));
+  } catch {
+    return () => {};
+  }
+
+  const parseData = (ev: Event): Record<string, unknown> => {
+    try {
+      const msg = ev as MessageEvent<string>;
+      return msg.data ? JSON.parse(msg.data) : {};
+    } catch {
+      return {};
+    }
+  };
+
+  const onStreams = (ev: Event) => handlers.onStreamsUpdated?.(parseData(ev));
+  const onStream = (ev: Event) => handlers.onStreamUpdated?.(parseData(ev));
+  const onRooms = (ev: Event) => handlers.onRoomsUpdated?.(parseData(ev));
+  const onRoom = (ev: Event) => handlers.onRoomUpdated?.(parseData(ev));
+
+  es.addEventListener('streams_updated', onStreams);
+  es.addEventListener('stream_updated', onStream);
+  es.addEventListener('rooms_updated', onRooms);
+  es.addEventListener('room_updated', onRoom);
+
+  return () => {
+    if (!es) return;
+    es.removeEventListener('streams_updated', onStreams);
+    es.removeEventListener('stream_updated', onStream);
+    es.removeEventListener('rooms_updated', onRooms);
+    es.removeEventListener('room_updated', onRoom);
+    es.close();
+  };
 }
 
 export async function fetchBackendHealth(): Promise<{
@@ -227,16 +278,52 @@ export async function createOwnLiveStream(
   return data?.stream || null;
 }
 
+export async function fetchLiveStreamDetailApi(streamId: string): Promise<ServerLiveStream | null> {
+  try {
+    const res = await fetch(apiUrl(`/api/live/streams/${encodeURIComponent(streamId)}`));
+    if (!res.ok) return null;
+    const data = await res.json().catch(() => null);
+    return data?.stream || null;
+  } catch {
+    return null;
+  }
+}
+
 export async function joinLiveStreamApi(streamId: string): Promise<ServerLiveStream | null> {
+  const res = await joinLiveStreamWithStatusApi(streamId);
+  return res.stream || null;
+}
+
+export async function joinLiveStreamWithStatusApi(
+  streamId: string
+): Promise<{ ok: boolean; status: number; error?: string; stream?: ServerLiveStream }> {
   const authHeader = await ensureAuthHeader();
-  if (!authHeader) return null;
+  if (!authHeader) return { ok: false, status: 401, error: 'Unauthorized' };
   const res = await fetch(apiUrl(`/api/live/streams/${encodeURIComponent(streamId)}/join`), {
     method: 'POST',
     headers: { Authorization: authHeader },
   });
-  if (!res.ok) return null;
-  const data = await res.json().catch(() => null);
-  return data?.stream || null;
+  const data = await res.json().catch(() => ({}));
+  return {
+    ok: res.ok,
+    status: res.status,
+    error: data?.error,
+    stream: data?.stream,
+  };
+}
+
+export async function heartbeatLiveStreamApi(streamId: string): Promise<boolean> {
+  const authHeader = await ensureAuthHeader();
+  if (!authHeader) return false;
+  try {
+    const res = await fetch(apiUrl(`/api/live/streams/${encodeURIComponent(streamId)}/heartbeat`), {
+      method: 'POST',
+      headers: { Authorization: authHeader },
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
 }
 
 export async function leaveLiveStreamApi(streamId: string): Promise<boolean> {
@@ -247,6 +334,24 @@ export async function leaveLiveStreamApi(streamId: string): Promise<boolean> {
     headers: { Authorization: authHeader },
   });
   return res.ok;
+}
+
+export function sendBeaconLeaveLive(streamId: string): void {
+  const token = getRawAuthToken();
+  if (!token || typeof fetch === 'undefined') return;
+  try {
+    void fetch(apiUrl(`/api/live/streams/${encodeURIComponent(streamId)}/leave`), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ token }),
+      keepalive: true,
+    }).catch(() => {});
+  } catch {
+    // ignore unload errors
+  }
 }
 
 export async function endLiveStreamApi(streamId: string): Promise<{ ok: boolean; error?: string }> {
@@ -346,6 +451,20 @@ export async function joinRoomApi(roomId: string): Promise<ServerRoom | null> {
   return data?.room || null;
 }
 
+export async function heartbeatRoomApi(roomId: string): Promise<boolean> {
+  const authHeader = await ensureAuthHeader();
+  if (!authHeader) return false;
+  try {
+    const res = await fetch(apiUrl(`/api/rooms/${encodeURIComponent(roomId)}/heartbeat`), {
+      method: 'POST',
+      headers: { Authorization: authHeader },
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
 export async function leaveRoomApi(roomId: string): Promise<boolean> {
   const authHeader = await ensureAuthHeader();
   if (!authHeader) return false;
@@ -354,6 +473,24 @@ export async function leaveRoomApi(roomId: string): Promise<boolean> {
     headers: { Authorization: authHeader },
   });
   return res.ok;
+}
+
+export function sendBeaconLeaveRoom(roomId: string): void {
+  const token = getRawAuthToken();
+  if (!token || typeof fetch === 'undefined') return;
+  try {
+    void fetch(apiUrl(`/api/rooms/${encodeURIComponent(roomId)}/leave`), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ token }),
+      keepalive: true,
+    }).catch(() => {});
+  } catch {
+    // ignore unload errors
+  }
 }
 
 export async function endRoomApi(roomId: string): Promise<{ ok: boolean; error?: string }> {
