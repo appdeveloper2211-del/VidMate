@@ -420,6 +420,8 @@ export function createApp(options: CreateAppOptions = {}) {
   const recordAudit = recordAuditFactory(auditLogs);
   const liveStreams = new Map<string, ServerLiveStream>();
   const roomsStore = new Map<string, ServerRoom>();
+  const endedStreamIds = new Set<string>();
+  const closedRoomIds = new Set<string>();
   const serverProfiles = new Map<string, ServerUserProfile>();
   const reservedHandles = new Map<string, string>(); // lowercase handle -> userId
   const followEdges = new Map<string, Set<string>>(); // followerId -> Set<targetId>
@@ -436,6 +438,7 @@ export function createApp(options: CreateAppOptions = {}) {
   const inboxThreads = new Map<string, ServerInboxThread>();
   const voiceBlobs = new Map<string, { buffer: Buffer; mimeType: string; senderId: string }>();
   const profileMediaBlobs = new Map<string, { buffer: Buffer; mimeType: string; ownerId: string }>();
+  const mediaDir = persistencePath ? path.join(path.dirname(persistencePath), 'media') : null;
   const sandboxProfiles = new Map<string, ServerUserProfile>([
     [
       'test_host_01',
@@ -658,6 +661,16 @@ export function createApp(options: CreateAppOptions = {}) {
           }
         }
       }
+      if (Array.isArray(parsed.endedStreamIds)) {
+        for (const id of parsed.endedStreamIds) {
+          if (typeof id === 'string' && id) endedStreamIds.add(id);
+        }
+      }
+      if (Array.isArray(parsed.closedRoomIds)) {
+        for (const id of parsed.closedRoomIds) {
+          if (typeof id === 'string' && id) closedRoomIds.add(id);
+        }
+      }
       if (Array.isArray(parsed.sessions)) {
         for (const [k, v] of parsed.sessions) {
           if (k && v) sessions.set(k, v);
@@ -689,6 +702,8 @@ export function createApp(options: CreateAppOptions = {}) {
         videos: Array.from(serverVideos.entries()),
         liveStreams: Array.from(liveStreams.entries()).filter(([, s]) => s.isLive),
         rooms: Array.from(roomsStore.entries()).filter(([, r]) => r.status === 'active'),
+        endedStreamIds: Array.from(endedStreamIds).slice(-500),
+        closedRoomIds: Array.from(closedRoomIds).slice(-500),
         sessions: Array.from(sessions.entries()).slice(-500),
       });
       const tmpPath = `${persistencePath}.${process.pid}.tmp`;
@@ -851,6 +866,7 @@ export function createApp(options: CreateAppOptions = {}) {
         now - stream.hostLastHeartbeatAt > HOST_STALE_MS
       ) {
         stream.isLive = false;
+        endedStreamIds.add(stream.id);
         stream.approvedGuests = [];
         stream.guestRequests = [];
         changed = true;
@@ -888,6 +904,7 @@ export function createApp(options: CreateAppOptions = {}) {
         now - room.hostLastHeartbeatAt > HOST_STALE_MS
       ) {
         room.status = 'closed';
+        closedRoomIds.add(room.id);
         room.membersCount = 0;
         changed = true;
         broadcastRealtimeEvent('room_updated', { roomId: room.id, status: 'closed' });
@@ -1558,9 +1575,11 @@ export function createApp(options: CreateAppOptions = {}) {
     } else {
       const room = resourceId ? roomsStore.get(resourceId) : undefined;
       const roomMember = room?.members.find((m) => m.id === session.userId);
+      const isSeated = Boolean(room?.seats.some((s) => s.occupantId === session.userId));
       if (session.role === 'HOST' || room?.hostId === session.userId) {
         isAuthorizedPublisher = !room || room.hostId === session.userId;
       } else if (
+        isSeated ||
         roomMember?.role === 'co-host' ||
         roomMember?.role === 'admin' ||
         roomMember?.role === 'participant' ||
@@ -1669,6 +1688,7 @@ export function createApp(options: CreateAppOptions = {}) {
     liveStreams.forEach((existing) => {
       if (existing.isLive && existing.hostId === session.userId) {
         existing.isLive = false;
+        endedStreamIds.add(existing.id);
         existing.approvedGuests = [];
         existing.guestRequests = [];
         broadcastRealtimeEvent('stream_updated', { streamId: existing.id, isLive: false });
@@ -1715,7 +1735,58 @@ export function createApp(options: CreateAppOptions = {}) {
 
   app.post('/api/live/streams/:id/join', requireSession, (req: AuthedRequest, res: Response) => {
     const session = req.vmSession!;
-    const stream = liveStreams.get(String(req.params.id));
+    const streamId = String(req.params.id);
+    let stream = liveStreams.get(streamId);
+    if (!stream && !endedStreamIds.has(streamId) && req.body?.hydrate?.hostId) {
+      const hyd = req.body.hydrate as {
+        hostId: string;
+        hostName?: string;
+        hostAvatar?: string;
+        channelName?: string;
+        title?: string;
+        category?: 'Following' | 'Popular';
+      };
+      const cleanHostId = String(hyd.hostId).trim().slice(0, 64);
+      if (cleanHostId && /^[a-zA-Z0-9_-]+$/.test(streamId)) {
+        const hostProf = getOrCreateProfile(
+          cleanHostId,
+          typeof hyd.hostName === 'string' ? hyd.hostName : undefined,
+          typeof hyd.hostAvatar === 'string' ? hyd.hostAvatar : undefined
+        );
+        const nowHyd = Date.now();
+        stream = {
+          id: streamId,
+          hostId: cleanHostId,
+          hostName: hostProf.name,
+          hostAvatar: hostProf.avatar || DEFAULT_SVG_AVATAR,
+          channelName:
+            typeof hyd.channelName === 'string' && /^[a-zA-Z0-9_-]{3,64}$/.test(hyd.channelName)
+              ? hyd.channelName
+              : `live_${streamId.replace(/[^a-zA-Z0-9_-]/g, '_')}`,
+          category: hyd.category === 'Following' ? 'Following' : 'Popular',
+          title: String(hyd.title || `${hostProf.name}'s Live`).slice(0, 80),
+          coverTheme: 'Crimson Studio',
+          viewers: 1,
+          viewerIds: [cleanHostId],
+          likes: 0,
+          level: hostProf.level,
+          vipLevel: hostProf.vipLevel,
+          isLive: true,
+          hostCamOn: true,
+          hostMicOn: true,
+          cameraFacing: 'user',
+          guestRequests: [],
+          approvedGuests: [],
+          mutedUsers: [],
+          blockedUsers: [],
+          comments: [],
+          viewerHeartbeats: { [cleanHostId]: nowHyd },
+          hostLastHeartbeatAt: nowHyd,
+        };
+        liveStreams.set(streamId, stream);
+        schedulePersist(true);
+      }
+    }
     if (!stream || !stream.isLive) {
       res.status(404).json({ error: 'Active livestream not found' });
       return;
@@ -1810,6 +1881,7 @@ export function createApp(options: CreateAppOptions = {}) {
       return;
     }
     stream.isLive = false;
+    endedStreamIds.add(stream.id);
     stream.approvedGuests = [];
     stream.guestRequests = [];
     recordAudit({ userId: session.userId, role: session.role, action: 'live:end_live', resourceId: stream.id, allowed: true });
@@ -1851,6 +1923,7 @@ export function createApp(options: CreateAppOptions = {}) {
 
     if (action === 'end_live') {
       stream.isLive = false;
+      endedStreamIds.add(stream.id);
       stream.approvedGuests = [];
     }
     if (action === 'start_own_live') stream.isLive = true;
@@ -2073,7 +2146,107 @@ export function createApp(options: CreateAppOptions = {}) {
 
   app.post('/api/rooms/:id/join', requireSession, (req: AuthedRequest, res: Response) => {
     const session = req.vmSession!;
-    const room = roomsStore.get(String(req.params.id));
+    const roomId = String(req.params.id);
+    let room = roomsStore.get(roomId);
+    if (!room && !closedRoomIds.has(roomId) && req.body?.hydrate?.hostId) {
+      const hyd = req.body.hydrate as {
+        roomCode?: string;
+        channelName?: string;
+        title?: string;
+        category?: string;
+        privacy?: 'Public' | 'Private' | 'Friends Only';
+        hostId: string;
+        hostName?: string;
+        hostAvatar?: string;
+        backgroundTheme?: ServerRoom['backgroundTheme'];
+        backgroundUrl?: string;
+      };
+      const cleanHostId = String(hyd.hostId).trim().slice(0, 64);
+      if (cleanHostId && /^[a-zA-Z0-9_-]+$/.test(roomId)) {
+        const hostProf = getOrCreateProfile(
+          cleanHostId,
+          typeof hyd.hostName === 'string' ? hyd.hostName : undefined,
+          typeof hyd.hostAvatar === 'string' ? hyd.hostAvatar : undefined
+        );
+        const nowHyd = Date.now();
+        const code =
+          typeof hyd.roomCode === 'string' && hyd.roomCode.trim()
+            ? hyd.roomCode.trim().slice(0, 16)
+            : String(Math.floor(100000 + Math.random() * 900000));
+        const validCats: ServerRoom['category'][] = ['Popular', 'Party', 'Chat', 'Music', 'Gaming'];
+        const cat = validCats.includes(hyd.category as ServerRoom['category'])
+          ? (hyd.category as ServerRoom['category'])
+          : 'Party';
+        const validThemes: ServerRoom['backgroundTheme'][] = ['Royal', 'Luxury', 'Neon', 'Nature', 'Galaxy'];
+        const bgTheme = validThemes.includes(hyd.backgroundTheme as ServerRoom['backgroundTheme'])
+          ? (hyd.backgroundTheme as ServerRoom['backgroundTheme'])
+          : 'Royal';
+        room = {
+          id: roomId,
+          roomCode: code,
+          channelName:
+            typeof hyd.channelName === 'string' && /^[a-zA-Z0-9_-]{3,64}$/.test(hyd.channelName)
+              ? hyd.channelName
+              : `room_${code}`,
+          title: String(hyd.title || `${hostProf.name}'s Party Room`).slice(0, 80),
+          roomType: 'Party Room',
+          category: cat,
+          privacy:
+            hyd.privacy === 'Private' || hyd.privacy === 'Friends Only' ? hyd.privacy : 'Public',
+          hostId: cleanHostId,
+          hostName: hostProf.name,
+          hostAvatar: hostProf.avatar || DEFAULT_SVG_AVATAR,
+          hostLevel: hostProf.level,
+          vipLevel: hostProf.vipLevel,
+          topic: 'Open Voice Chat & Party',
+          announcement: 'Welcome! Be respectful and enjoy the party.',
+          backgroundTheme: bgTheme,
+          backgroundUrl: typeof hyd.backgroundUrl === 'string' ? hyd.backgroundUrl.slice(0, 500) : '',
+          ludoEnabled: true,
+          status: 'active',
+          chatEnabled: true,
+          giftsEnabled: true,
+          seatRequestsEnabled: true,
+          membersCount: 1,
+          members: [
+            {
+              id: cleanHostId,
+              name: hostProf.name,
+              avatar: hostProf.avatar || DEFAULT_SVG_AVATAR,
+              level: hostProf.level,
+              vipLevel: hostProf.vipLevel,
+              role: 'host',
+              muted: false,
+              seatNumber: 1,
+            },
+          ],
+          seats: buildInitialSeats({
+            id: cleanHostId,
+            name: hostProf.name,
+            avatar: hostProf.avatar || DEFAULT_SVG_AVATAR,
+            level: hostProf.level,
+            vipLevel: hostProf.vipLevel,
+          }),
+          seatRequests: [],
+          messages: [
+            {
+              id: `rm-sys-${nowHyd}`,
+              user: hostProf.name,
+              text: `${hostProf.name} opened this room.`,
+              type: 'system',
+            },
+          ],
+          lockedSeats: [],
+          mutedUsers: [],
+          bannedUsers: [],
+          ludoState: createInitialLudoState(hostProf.name, cleanHostId),
+          memberHeartbeats: { [cleanHostId]: nowHyd },
+          hostLastHeartbeatAt: nowHyd,
+        };
+        roomsStore.set(roomId, room);
+        schedulePersist(true);
+      }
+    }
     if (!room || room.status !== 'active') {
       res.status(404).json({ error: 'Active room not found' });
       return;
@@ -2138,12 +2311,17 @@ export function createApp(options: CreateAppOptions = {}) {
       res.status(404).json({ error: 'Room not found' });
       return;
     }
+    if (session.userId === room.hostId) {
+      // Host remains attached to Seat #1 until explicit /end or idle timeout
+      res.json({ ok: true, status: room.status, membersCount: room.membersCount });
+      return;
+    }
     const leavingMember = room.members.find((m) => m.id === session.userId);
     if (room.memberHeartbeats) delete room.memberHeartbeats[session.userId];
     if (leavingMember) {
       room.members = room.members.filter((m) => m.id !== session.userId);
       room.seats = room.seats.map((s) =>
-        s.occupantId === session.userId
+        s.occupantId === session.userId && s.seatNumber > 1
           ? { ...s, occupantId: undefined, occupantName: undefined, occupantAvatar: undefined, occupantLevel: undefined, vipLevel: undefined, muted: false }
           : s
       );
@@ -2184,6 +2362,7 @@ export function createApp(options: CreateAppOptions = {}) {
       return;
     }
     room.status = 'closed';
+    closedRoomIds.add(room.id);
     room.membersCount = 0;
     room.messages.push({
       id: `rm-end-${Date.now()}`,
@@ -2235,6 +2414,20 @@ export function createApp(options: CreateAppOptions = {}) {
         type: 'chat',
       });
       if (room.messages.length > 100) room.messages.shift();
+    }
+
+    if (action === 'gift' && req.body?.giftId) {
+      const gift = giftCatalog.find((g) => g.id === req.body.giftId);
+      if (gift) {
+        room.messages.push({
+          id: `rm-gift-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+          user: prof.name,
+          badge: '🎁',
+          text: `sent ${gift.name}!`,
+          type: 'gift',
+        });
+        if (room.messages.length > 100) room.messages.shift();
+      }
     }
 
     if (action === 'request_seat') {
@@ -2522,6 +2715,18 @@ export function createApp(options: CreateAppOptions = {}) {
     }
     const mediaId = `${kind}_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
     profileMediaBlobs.set(mediaId, { buffer, mimeType, ownerId: uid });
+    if (mediaDir) {
+      try {
+        fs.mkdirSync(mediaDir, { recursive: true });
+        fs.writeFileSync(path.join(mediaDir, `${mediaId}.bin`), buffer);
+        fs.writeFileSync(
+          path.join(mediaDir, `${mediaId}.json`),
+          JSON.stringify({ mimeType, ownerId: uid })
+        );
+      } catch {
+        // non-fatal disk write fallback
+      }
+    }
     res.status(201).json({
       mediaId,
       url: `/api/media/profile/${mediaId}`,
@@ -2529,7 +2734,25 @@ export function createApp(options: CreateAppOptions = {}) {
   });
 
   app.get('/api/media/profile/:mediaId', (req: Request, res: Response) => {
-    const entry = profileMediaBlobs.get(String(req.params.mediaId));
+    const mediaId = String(req.params.mediaId);
+    let entry = profileMediaBlobs.get(mediaId);
+    if (!entry && mediaDir && /^[a-zA-Z0-9_-]+$/.test(mediaId)) {
+      const binPath = path.join(mediaDir, `${mediaId}.bin`);
+      const metaPath = path.join(mediaDir, `${mediaId}.json`);
+      if (fs.existsSync(binPath) && fs.existsSync(metaPath)) {
+        try {
+          const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8')) as {
+            mimeType: string;
+            ownerId: string;
+          };
+          const buffer = fs.readFileSync(binPath);
+          entry = { buffer, mimeType: meta.mimeType, ownerId: meta.ownerId };
+          profileMediaBlobs.set(mediaId, entry);
+        } catch {
+          // ignore corrupted file
+        }
+      }
+    }
     if (!entry) {
       res.status(404).json({ error: 'Profile image not found' });
       return;
@@ -2807,6 +3030,18 @@ export function createApp(options: CreateAppOptions = {}) {
     }
     const voiceId = `voice_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
     voiceBlobs.set(voiceId, { buffer, mimeType, senderId: uid });
+    if (mediaDir) {
+      try {
+        fs.mkdirSync(mediaDir, { recursive: true });
+        fs.writeFileSync(path.join(mediaDir, `${voiceId}.bin`), buffer);
+        fs.writeFileSync(
+          path.join(mediaDir, `${voiceId}.json`),
+          JSON.stringify({ mimeType, senderId: uid })
+        );
+      } catch {
+        // non-fatal
+      }
+    }
     res.status(201).json({
       voiceId,
       mediaUrl: `/api/media/voice/${voiceId}`,
@@ -2815,7 +3050,25 @@ export function createApp(options: CreateAppOptions = {}) {
   });
 
   app.get('/api/media/voice/:voiceId', (req: Request, res: Response) => {
-    const entry = voiceBlobs.get(String(req.params.voiceId));
+    const voiceId = String(req.params.voiceId);
+    let entry = voiceBlobs.get(voiceId);
+    if (!entry && mediaDir && /^[a-zA-Z0-9_-]+$/.test(voiceId)) {
+      const binPath = path.join(mediaDir, `${voiceId}.bin`);
+      const metaPath = path.join(mediaDir, `${voiceId}.json`);
+      if (fs.existsSync(binPath) && fs.existsSync(metaPath)) {
+        try {
+          const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8')) as {
+            mimeType: string;
+            senderId: string;
+          };
+          const buffer = fs.readFileSync(binPath);
+          entry = { buffer, mimeType: meta.mimeType, senderId: meta.senderId };
+          voiceBlobs.set(voiceId, entry);
+        } catch {
+          // ignore
+        }
+      }
+    }
     if (!entry) {
       res.status(404).json({ error: 'Voice recording not found' });
       return;

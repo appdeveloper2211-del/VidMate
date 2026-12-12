@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   ArrowLeft,
   Radio,
@@ -9,27 +9,77 @@ import {
 import { ScreenId } from '../types';
 import { DEFAULT_AVATAR_SVG } from '../data/mockData';
 import { VerifiedBadge } from '../components/VidMateBrand';
-import { fetchActiveLiveStreams, ServerLiveStream } from '../services/permissionsApi';
+import {
+  fetchActiveLiveStreams,
+  ServerLiveStream,
+  subscribeRealtimeEvents,
+} from '../services/permissionsApi';
+import {
+  FirestoreLiveSessionRecord,
+  subscribeActiveLiveSessionsFirestore,
+} from '../services/firebaseDataService';
 
 export const GuestLiveScreen: React.FC<{
   onNavigate: (screen: ScreenId) => void;
-}> = ({ onNavigate }) => {
+  onSelectStream?: (stream: ServerLiveStream) => void;
+}> = ({ onNavigate, onSelectStream }) => {
   const [streams, setStreams] = useState<ServerLiveStream[]>([]);
+  const [fsStreams, setFsStreams] = useState<FirestoreLiveSessionRecord[]>([]);
   const [loading, setLoading] = useState(true);
 
-  const loadStreams = async () => {
-    setLoading(true);
+  const loadStreams = useCallback(async () => {
     try {
       const list = await fetchActiveLiveStreams();
       setStreams(list.filter((s) => s.isLive));
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     void loadStreams();
-  }, []);
+    const unsubSse = subscribeRealtimeEvents({
+      onStreamsUpdated: () => void loadStreams(),
+      onStreamUpdated: () => void loadStreams(),
+    });
+    const unsubFs = subscribeActiveLiveSessionsFirestore((list) => {
+      setFsStreams(list);
+    });
+    return () => {
+      unsubSse();
+      unsubFs();
+    };
+  }, [loadStreams]);
+
+  const mergedStreams: ServerLiveStream[] = [...streams];
+  for (const fs of fsStreams) {
+    if (!mergedStreams.some((s) => s.id === fs.id || s.channelName === fs.channelName)) {
+      mergedStreams.push({
+        id: fs.id,
+        hostId: fs.hostUid,
+        hostName: fs.hostName,
+        hostAvatar: fs.coverUrl || DEFAULT_AVATAR_SVG,
+        channelName: fs.channelName,
+        category: fs.category,
+        title: fs.title,
+        coverTheme: 'Crimson Studio',
+        viewers: fs.viewersCount,
+        viewerIds: [fs.hostUid],
+        likes: fs.likesCount,
+        level: 0,
+        vipLevel: 0,
+        isLive: true,
+        hostCamOn: true,
+        hostMicOn: true,
+        cameraFacing: 'user',
+        guestRequests: [],
+        approvedGuests: [],
+        mutedUsers: [],
+        blockedUsers: [],
+        comments: [],
+      });
+    }
+  }
 
   return (
     <div className="flex-1 flex flex-col bg-[#060204] overflow-hidden">
@@ -59,7 +109,7 @@ export const GuestLiveScreen: React.FC<{
           <div className="py-12 text-center text-xs text-zinc-400">
             Checking active broadcasts accepting guests...
           </div>
-        ) : streams.length === 0 ? (
+        ) : mergedStreams.length === 0 ? (
           <div className="vm-card rounded-2xl p-6 text-center space-y-3">
             <VideoIcon className="w-9 h-9 text-[#FF3847] mx-auto" />
             <h2 className="text-sm font-bold text-white">No Active Guest Broadcasts</h2>
@@ -76,7 +126,7 @@ export const GuestLiveScreen: React.FC<{
             </button>
           </div>
         ) : (
-          streams.map((s) => (
+          mergedStreams.map((s) => (
             <div
               key={s.id}
               className="vm-card rounded-2xl p-3 flex items-center justify-between gap-3"
@@ -106,7 +156,13 @@ export const GuestLiveScreen: React.FC<{
               </div>
               <button
                 type="button"
-                onClick={() => onNavigate('live')}
+                onClick={() => {
+                  if (onSelectStream) {
+                    onSelectStream(s);
+                  } else {
+                    onNavigate('live');
+                  }
+                }}
                 className="px-3 py-1.5 rounded-full vm-gloss-red text-[10px] font-bold text-white shrink-0"
               >
                 Watch &amp; Join

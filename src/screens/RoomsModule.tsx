@@ -29,9 +29,14 @@ import {
   createServerRoom,
   fetchActiveRoomsApi,
   ServerRoom,
+  subscribeRealtimeEvents,
 } from '../services/permissionsApi';
 import { agoraService } from '../services/agoraService';
-import { createRoomFirestore } from '../services/firebaseDataService';
+import {
+  createRoomFirestore,
+  FirestoreRoomRecord,
+  subscribeActiveRoomsFirestore,
+} from '../services/firebaseDataService';
 
 interface RoomsModuleProps {
   user: UserProfile;
@@ -91,6 +96,33 @@ function mapServerRoomToItem(r: ServerRoom): RoomItem {
   };
 }
 
+function mapFirestoreRoomToItem(fs: FirestoreRoomRecord): RoomItem {
+  return {
+    id: fs.id,
+    roomCode: fs.roomCode || fs.id.slice(-6),
+    title: fs.title,
+    members: 1,
+    category: (fs.category as RoomItem['category']) || 'Party',
+    roomType: `${fs.category || 'Party'} Room` as RoomCategoryType,
+    emblem: fs.category === 'Music' ? 'mic' : fs.category === 'Gaming' ? 'gaming' : 'heart',
+    hostId: fs.hostUid,
+    hostName: fs.hostName,
+    hostAvatar: fs.hostAvatar || DEFAULT_AVATAR_SVG,
+    hostLevel: 0,
+    vipLevel: 0,
+    topic: 'Open Voice Chat & Party',
+    announcement: `Welcome to ${fs.title}!`,
+    privacy: fs.privacy,
+    entryApproval: fs.privacy !== 'Public',
+    chatEnabled: true,
+    giftsEnabled: true,
+    seatRequestsEnabled: true,
+    backgroundTheme: fs.backgroundTheme || 'Royal',
+    backgroundUrl: fs.backgroundUrl || undefined,
+    ludoEnabled: true,
+  };
+}
+
 export const RoomsModuleScreen: React.FC<RoomsModuleProps> = ({
   user,
   coins,
@@ -103,7 +135,9 @@ export const RoomsModuleScreen: React.FC<RoomsModuleProps> = ({
   onViewProfile,
   onImmersiveChange,
 }) => {
+  const effectiveUserId = user.uid || user.id;
   const [rooms, setRooms] = useState<RoomItem[]>([]);
+  const [fsRooms, setFsRooms] = useState<FirestoreRoomRecord[]>([]);
   const [loadingRooms, setLoadingRooms] = useState(true);
   const [activeFilter, setActiveFilter] = useState<(typeof ROOM_FILTERS)[number]>('All');
   const [searchQuery, setSearchQuery] = useState('');
@@ -128,15 +162,36 @@ export const RoomsModuleScreen: React.FC<RoomsModuleProps> = ({
   }, [externalActiveRoom, onClearExternalRoom]);
 
   const loadRooms = useCallback(async () => {
-    setLoadingRooms(true);
-    const serverList = await fetchActiveRoomsApi();
-    setRooms(serverList.map(mapServerRoomToItem));
-    setLoadingRooms(false);
+    try {
+      const serverList = await fetchActiveRoomsApi();
+      setRooms(serverList.map(mapServerRoomToItem));
+    } finally {
+      setLoadingRooms(false);
+    }
   }, []);
 
   useEffect(() => {
     void loadRooms();
-  }, [loadRooms]);
+    const unsubSse = subscribeRealtimeEvents({
+      onRoomsUpdated: () => void loadRooms(),
+      onRoomUpdated: (data) => {
+        if (data?.status === 'closed' || data?.room) {
+          void loadRooms();
+        }
+      },
+    });
+    const unsubFs = subscribeActiveRoomsFirestore((list) => {
+      setFsRooms(list);
+    });
+    const timer = window.setInterval(() => {
+      if (!activeRoom) void loadRooms();
+    }, 8000);
+    return () => {
+      unsubSse();
+      unsubFs();
+      window.clearInterval(timer);
+    };
+  }, [activeRoom, loadRooms]);
 
   useEffect(() => {
     onImmersiveChange?.(Boolean(activeRoom));
@@ -163,11 +218,11 @@ export const RoomsModuleScreen: React.FC<RoomsModuleProps> = ({
     await agoraService.leaveVideoLive();
     await agoraService.leaveAudioRoom();
     const isHost = Boolean(
-      (room.hostId && room.hostId === user.id) ||
-        (user.uid && room.hostId === user.uid)
+      (room.hostId && room.hostId === effectiveUserId) ||
+        (room.hostId && room.hostId === user.id)
     );
     await createBackendSession({
-      userId: user.id,
+      userId: effectiveUserId,
       username: user.name,
       avatar: user.avatar,
       role: isHost ? 'HOST' : 'VIEWER',
@@ -190,7 +245,7 @@ export const RoomsModuleScreen: React.FC<RoomsModuleProps> = ({
     await agoraService.leaveAudioRoom();
 
     await createBackendSession({
-      userId: user.id,
+      userId: effectiveUserId,
       username: user.name,
       avatar: user.avatar,
       role: 'HOST',
@@ -214,43 +269,18 @@ export const RoomsModuleScreen: React.FC<RoomsModuleProps> = ({
       backgroundTheme: newRoomBg,
     }).catch(() => null);
 
-    const code = serverRoom?.roomCode || String(Math.floor(100000 + Math.random() * 900000));
-    const finalRoom: RoomItem = serverRoom
-      ? mapServerRoomToItem(serverRoom)
-      : {
-          id: `r-${Date.now()}`,
-          roomCode: code,
-          title,
-          members: 1,
-          category,
-          roomType: newRoomType,
-          emblem: newRoomType.includes('Music')
-            ? 'mic'
-            : newRoomType.includes('Gaming')
-            ? 'gaming'
-            : newRoomType.includes('Party')
-            ? 'heart'
-            : 'quill',
-          hostId: user.id,
-          hostName: user.name,
-          hostAvatar: user.avatar || DEFAULT_AVATAR_SVG,
-          hostLevel: user.level,
-          vipLevel: user.vipLevel,
-          topic: newRoomTopic.trim() || 'Open Mic & Party',
-          announcement: `Welcome to ${title}!`,
-          privacy: newRoomPrivacy,
-          entryApproval: newRoomPrivacy !== 'Public',
-          chatEnabled: true,
-          giftsEnabled: true,
-          seatRequestsEnabled: true,
-          backgroundTheme: newRoomBg,
-          ludoEnabled: true,
-        };
+    if (!serverRoom) {
+      notify('Unable to create room on server. Please check connection and retry.');
+      return;
+    }
+
+    const finalRoom: RoomItem = mapServerRoomToItem(serverRoom);
 
     void createRoomFirestore({
       roomId: finalRoom.id,
       roomCode: finalRoom.roomCode,
-      hostName: user.name,
+      hostName: finalRoom.hostName,
+      hostAvatar: finalRoom.hostAvatar,
       channelName: `room_${finalRoom.roomCode}`,
       title: finalRoom.title,
       category: newRoomType.includes('Audio')
@@ -275,9 +305,16 @@ export const RoomsModuleScreen: React.FC<RoomsModuleProps> = ({
     setActiveRoom(finalRoom);
   };
 
+  const mergedRooms: RoomItem[] = [...rooms];
+  for (const fs of fsRooms) {
+    if (!mergedRooms.some((r) => r.id === fs.id || r.roomCode === fs.roomCode)) {
+      mergedRooms.push(mapFirestoreRoomToItem(fs));
+    }
+  }
+
   const handleJoinByCode = (e: React.FormEvent) => {
     e.preventDefault();
-    const match = rooms.find((r) => r.roomCode === joinCode.trim());
+    const match = mergedRooms.find((r) => r.roomCode === joinCode.trim());
     if (!match) {
       notify('No active room found with that Room ID');
       return;
@@ -321,7 +358,7 @@ export const RoomsModuleScreen: React.FC<RoomsModuleProps> = ({
     );
   }
 
-  const visibleRooms = rooms.filter((r) => {
+  const visibleRooms = mergedRooms.filter((r) => {
     const q = searchQuery.toLowerCase();
     const matchesSearch =
       r.title.toLowerCase().includes(q) ||

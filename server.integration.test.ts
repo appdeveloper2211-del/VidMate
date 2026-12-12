@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import http from 'node:http';
 import { AddressInfo } from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
 import { createApp } from './server';
 
 async function jsonFetch(
@@ -772,6 +775,228 @@ async function runTests() {
       body: { giftId: 'nonexistent-gift', qty: 1 },
     });
     assert.equal(invalidGift.status, 404, 'Unknown gift ID rejected');
+
+    // 16. Cross-Instance Firestore Hydration & Ended/Closed Resurrection Guard
+    const hydStreamId = 'live_firestore_hyd_01';
+    const hydStreamJoin = await jsonFetch(baseUrl, `/api/live/streams/${hydStreamId}/join`, {
+      method: 'POST',
+      token: tokenB,
+      body: {
+        hydrate: {
+          hostId: 'user-a-001',
+          hostName: 'Alpha Prime',
+          title: 'Cross-Device Live',
+          category: 'Popular',
+          channelName: hydStreamId,
+        },
+      },
+    });
+    assert.equal(hydStreamJoin.status, 200, 'Live stream hydrates cleanly from Firestore metadata');
+    assert.equal(hydStreamJoin.body.stream.id, hydStreamId);
+    assert.equal(hydStreamJoin.body.stream.hostId, 'user-a-001');
+
+    const endHydStream = await jsonFetch(baseUrl, `/api/live/streams/${hydStreamId}/end`, {
+      method: 'POST',
+      token: tokenA,
+    });
+    assert.equal(endHydStream.status, 200);
+
+    const resurrectStream = await jsonFetch(baseUrl, `/api/live/streams/${hydStreamId}/join`, {
+      method: 'POST',
+      token: tokenB,
+      body: {
+        hydrate: {
+          hostId: 'user-a-001',
+          hostName: 'Alpha Prime',
+          title: 'Cross-Device Live',
+        },
+      },
+    });
+    assert.equal(resurrectStream.status, 404, 'Ended stream cannot be resurrected via hydrate');
+
+    const hydRoomId = 'room_firestore_hyd_01';
+    const hydRoomJoin = await jsonFetch(baseUrl, `/api/rooms/${hydRoomId}/join`, {
+      method: 'POST',
+      token: tokenB,
+      body: {
+        hydrate: {
+          hostId: 'user-a-001',
+          hostName: 'Alpha Prime',
+          roomCode: '778899',
+          title: 'Cross-Device Party',
+          category: 'Party',
+        },
+      },
+    });
+    assert.equal(hydRoomJoin.status, 200, 'Party room hydrates cleanly from Firestore metadata');
+    assert.equal(hydRoomJoin.body.room.id, hydRoomId);
+
+    // 17. Host Seat #1 Preservation on Leave & Room Gift Broadcast
+    const hostLeaveHydRoom = await jsonFetch(baseUrl, `/api/rooms/${hydRoomId}/leave`, {
+      method: 'POST',
+      token: tokenA,
+    });
+    assert.equal(hostLeaveHydRoom.status, 200);
+    assert.equal(hostLeaveHydRoom.body.status, 'active');
+
+    const fetchedHydRoom = await jsonFetch(baseUrl, `/api/rooms/${hydRoomId}`, {
+      token: tokenB,
+    });
+    assert.equal(fetchedHydRoom.status, 200);
+    assert.equal(
+      fetchedHydRoom.body.room.seats[0].occupantId,
+      'user-a-001',
+      'Host remains seated in Seat #1 even on transient leave beacon'
+    );
+    assert.ok(
+      fetchedHydRoom.body.room.members.some((m: any) => m.id === 'user-a-001'),
+      'Host remains in room members list'
+    );
+
+    const roomGiftBroadcast = await jsonFetch(baseUrl, `/api/rooms/${hydRoomId}/control`, {
+      method: 'POST',
+      token: tokenB,
+      body: { action: 'gift', giftId: 'g-rose' },
+    });
+    assert.equal(roomGiftBroadcast.status, 200);
+    assert.ok(
+      roomGiftBroadcast.body.room.messages.some((m: any) => m.type === 'gift' && m.text.includes('Rose')),
+      'Room gift control broadcasts gift message to room feed'
+    );
+
+    const closeHydRoom = await jsonFetch(baseUrl, `/api/rooms/${hydRoomId}/end`, {
+      method: 'POST',
+      token: tokenA,
+    });
+    assert.equal(closeHydRoom.status, 200);
+
+    const resurrectRoom = await jsonFetch(baseUrl, `/api/rooms/${hydRoomId}/join`, {
+      method: 'POST',
+      token: tokenB,
+      body: {
+        hydrate: {
+          hostId: 'user-a-001',
+          title: 'Cross-Device Party',
+        },
+      },
+    });
+    assert.equal(resurrectRoom.status, 404, 'Closed room cannot be resurrected via hydrate');
+
+    // 18. Disk-Backed Persistence & Media Reload Across Restart
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vidmate-persist-'));
+    const storeFile = path.join(tmpDir, 'store.json');
+    try {
+      const appPersist1 = createApp({ persistencePath: storeFile });
+      const srvPersist1 = http.createServer(appPersist1);
+      await new Promise<void>((resolve) => srvPersist1.listen(0, '127.0.0.1', resolve));
+      const basePersist1 = `http://127.0.0.1:${(srvPersist1.address() as AddressInfo).port}`;
+
+      let savedMediaUrl = '';
+      try {
+        const pSess = await jsonFetch(basePersist1, '/api/auth/session', {
+          method: 'POST',
+          body: { userId: 'persist-user-1', username: 'PersistHost', role: 'HOST' },
+        });
+        assert.equal(pSess.status, 200);
+
+        const pMedia = await jsonFetch(basePersist1, '/api/profile/media', {
+          method: 'POST',
+          token: pSess.body.token,
+          body: {
+            kind: 'avatar',
+            imageBase64: Buffer.from('PERSISTENT_AVATAR_BYTES').toString('base64'),
+            mimeType: 'image/png',
+          },
+        });
+        assert.equal(pMedia.status, 201);
+        savedMediaUrl = pMedia.body.url;
+
+        const pRoom = await jsonFetch(basePersist1, '/api/rooms', {
+          method: 'POST',
+          token: pSess.body.token,
+          body: { title: 'Restart Surviving Room', roomType: 'Party Room', category: 'Party' },
+        });
+        assert.equal(pRoom.status, 201);
+      } finally {
+        await new Promise<void>((resolve) => srvPersist1.close(() => resolve()));
+      }
+
+      // Boot second server instance pointing at the same store.json
+      const appPersist2 = createApp({ persistencePath: storeFile });
+      const srvPersist2 = http.createServer(appPersist2);
+      await new Promise<void>((resolve) => srvPersist2.listen(0, '127.0.0.1', resolve));
+      const basePersist2 = `http://127.0.0.1:${(srvPersist2.address() as AddressInfo).port}`;
+
+      try {
+        const roomsAfterRestart = await jsonFetch(basePersist2, '/api/rooms');
+        assert.equal(roomsAfterRestart.status, 200);
+        assert.ok(
+          roomsAfterRestart.body.rooms.some((r: any) => r.title === 'Restart Surviving Room'),
+          'Active room persisted to disk across server restart'
+        );
+
+        const mediaAfterRestart = await fetch(`${basePersist2}${savedMediaUrl}`);
+        assert.equal(mediaAfterRestart.status, 200, 'Uploaded profile media persisted on disk across restart');
+      } finally {
+        await new Promise<void>((resolve) => srvPersist2.close(() => resolve()));
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+
+    // 19. Agora RTC Real Token Signing Verification (Publisher & Subscriber)
+    const prevAgoraAppId = process.env.AGORA_APP_ID;
+    const prevAgoraCert = process.env.AGORA_APP_CERTIFICATE;
+    process.env.AGORA_APP_ID = '0123456789abcdef0123456789abcdef';
+    process.env.AGORA_APP_CERTIFICATE = 'fedcba9876543210fedcba9876543210';
+    try {
+      const liveTokenRoom = await jsonFetch(baseUrl, '/api/live/streams', {
+        method: 'POST',
+        token: tokenA,
+        body: { title: 'Agora Token Test Live', category: 'Popular' },
+      });
+      assert.equal(liveTokenRoom.status, 201);
+      const tokenLiveId = liveTokenRoom.body.stream.id as string;
+      const tokenLiveChannel = liveTokenRoom.body.stream.channelName as string;
+
+      const hostLiveToken = await jsonFetch(baseUrl, '/api/agora/token', {
+        method: 'POST',
+        token: tokenA,
+        body: {
+          channelName: tokenLiveChannel,
+          channelType: 'live',
+          resourceId: tokenLiveId,
+          requestedRole: 'publisher',
+        },
+      });
+      assert.equal(hostLiveToken.status, 200, 'Host obtains signed Agora publisher RTC token');
+      assert.equal(hostLiveToken.body.role, 'publisher');
+      assert.equal(hostLiveToken.body.channelName, tokenLiveChannel);
+      assert.equal(hostLiveToken.body.appId, process.env.AGORA_APP_ID);
+      assert.ok(typeof hostLiveToken.body.token === 'string' && hostLiveToken.body.token.length > 20);
+      assert.ok(typeof hostLiveToken.body.uid === 'number' && hostLiveToken.body.uid > 0);
+
+      const viewerSubToken = await jsonFetch(baseUrl, '/api/agora/token', {
+        method: 'POST',
+        token: tokenB,
+        body: {
+          channelName: tokenLiveChannel,
+          channelType: 'live',
+          resourceId: tokenLiveId,
+          requestedRole: 'subscriber',
+        },
+      });
+      assert.equal(viewerSubToken.status, 200, 'Viewer obtains signed Agora subscriber RTC token');
+      assert.equal(viewerSubToken.body.role, 'subscriber');
+      assert.ok(typeof viewerSubToken.body.token === 'string' && viewerSubToken.body.token.length > 20);
+
+      await jsonFetch(baseUrl, `/api/live/streams/${tokenLiveId}/end`, { method: 'POST', token: tokenA });
+    } finally {
+      if (prevAgoraAppId === undefined) delete process.env.AGORA_APP_ID;
+      else process.env.AGORA_APP_ID = prevAgoraAppId;
+      if (prevAgoraCert === undefined) delete process.env.AGORA_APP_CERTIFICATE;
+      else process.env.AGORA_APP_CERTIFICATE = prevAgoraCert;
+    }
 
     console.log('ALL BACKEND & SECURITY INTEGRATION TESTS PASSED (100%).');
   } finally {

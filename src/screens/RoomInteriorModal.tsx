@@ -63,17 +63,21 @@ import {
   dispatchRoomControl,
   endRoomApi,
   fetchRoomDetailApi,
+  heartbeatRoomApi,
   joinRoomApi,
   leaveRoomApi,
   searchRegisteredUsersApi,
+  sendBeaconLeaveRoom,
   ServerRoom,
   ServerUserProfile,
+  subscribeRealtimeEvents,
 } from '../services/permissionsApi';
 import { agoraService, RtcStatusSnapshot } from '../services/agoraService';
 import { toAgoraUid } from '../utils/agoraUid';
 import { auth } from '../services/firebaseClient';
 import {
   toggleFollowInFirestore,
+  updateRoomFirestore,
   uploadRoomBackgroundAsset,
 } from '../services/firebaseDataService';
 
@@ -164,6 +168,7 @@ export const RoomInteriorView: React.FC<RoomInteriorProps> = ({
   const [speakerMuted, setSpeakerMuted] = useState(false);
   const [micPermDenied, setMicPermDenied] = useState(false);
   const [rtcSnapshot, setRtcSnapshot] = useState<RtcStatusSnapshot | null>(null);
+  const [roomRtcReady, setRoomRtcReady] = useState(false);
   const [speakingUids, setSpeakingUids] = useState<number[]>([]);
   const [requestedSeatPending, setRequestedSeatPending] = useState(false);
   const minimizingRef = useRef(false);
@@ -351,10 +356,22 @@ export const RoomInteriorView: React.FC<RoomInteriorProps> = ({
   useEffect(() => {
     let active = true;
     minimizingRef.current = false;
+    setRoomRtcReady(false);
     const init = async () => {
       let srv: Awaited<ReturnType<typeof joinRoomApi>> = null;
       if (!isRestoredFromMinimize) {
-        srv = await joinRoomApi(room.id);
+        srv = await joinRoomApi(room.id, {
+          roomCode: room.roomCode,
+          channelName: `room_${room.roomCode}`,
+          title: room.title,
+          category: room.category,
+          privacy: room.privacy,
+          hostId: room.hostId,
+          hostName: room.hostName,
+          hostAvatar: room.hostAvatar,
+          backgroundTheme: room.backgroundTheme,
+          backgroundUrl: room.backgroundUrl,
+        });
         if (active && srv) {
           applyServerSnapshot(srv);
         } else if (active) {
@@ -420,6 +437,7 @@ export const RoomInteriorView: React.FC<RoomInteriorProps> = ({
       });
       if (active) {
         setRtcSnapshot(snap);
+        setRoomRtcReady(true);
         if (typeof snap.permissionDenied === 'boolean') {
           setMicPermDenied(snap.permissionDenied);
         }
@@ -430,8 +448,19 @@ export const RoomInteriorView: React.FC<RoomInteriorProps> = ({
     };
     void init();
 
+    const onPageHide = () => {
+      if (!isSelfHost && !minimizingRef.current) {
+        sendBeaconLeaveRoom(room.id);
+      }
+    };
+    window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('beforeunload', onPageHide);
+
     return () => {
       active = false;
+      setRoomRtcReady(false);
+      window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('beforeunload', onPageHide);
       if (!minimizingRef.current) {
         void agoraService.leaveAudioRoom();
         void leaveRoomApi(room.id).catch(() => {});
@@ -440,8 +469,9 @@ export const RoomInteriorView: React.FC<RoomInteriorProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [room.id]);
 
-  // Dynamically upgrade/downgrade Agora RTC publisher role when seated/removed/promoted
+  // Dynamically upgrade/downgrade Agora RTC publisher role when seated/removed/promoted (after join completes)
   useEffect(() => {
+    if (!roomRtcReady) return;
     void agoraService.updateAudioRoomRole(canSpeak).then((res) => {
       if (res.permissionDenied) {
         setMicPermDenied(true);
@@ -451,9 +481,9 @@ export const RoomInteriorView: React.FC<RoomInteriorProps> = ({
         setMicPermDenied(false);
       }
     });
-  }, [canSpeak]);
+  }, [canSpeak, roomRtcReady]);
 
-  // Poll server room snapshot every 2.5s so seat promotions, remote host mutes, chat, & host end sync cleanly
+  // Subscribe to real-time SSE room updates + 5s fallback poll + 15s presence heartbeat
   useEffect(() => {
     let cancelled = false;
     const pollRoom = async () => {
@@ -469,10 +499,33 @@ export const RoomInteriorView: React.FC<RoomInteriorProps> = ({
       }
       applyServerSnapshot(srv);
     };
-    const timer = window.setInterval(() => void pollRoom(), 2500);
+    const unsubSse = subscribeRealtimeEvents({
+      onRoomUpdated: (data) => {
+        if (data?.roomId !== room.id) return;
+        if (data.status === 'closed') {
+          if (!isSelfHost) {
+            notify('Host ended the Party Room');
+            void agoraService.leaveAudioRoom();
+            onExit('ended');
+          }
+          return;
+        }
+        if (data.room) {
+          applyServerSnapshot(data.room as ServerRoom);
+        } else {
+          void pollRoom();
+        }
+      },
+    });
+    const timer = window.setInterval(() => void pollRoom(), 5000);
+    const hbTimer = window.setInterval(() => {
+      void heartbeatRoomApi(room.id);
+    }, 15000);
     return () => {
       cancelled = true;
+      unsubSse();
       window.clearInterval(timer);
+      window.clearInterval(hbTimer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [room.id, isSelfHost]);
@@ -574,6 +627,7 @@ export const RoomInteriorView: React.FC<RoomInteriorProps> = ({
     if (!res.ok && res.error) {
       notify(res.error);
     }
+    void updateRoomFirestore(room.id, { status: 'closed' });
     await agoraService.leaveAudioRoom();
     setShowEndConfirm(false);
     onExit('ended');
@@ -698,6 +752,7 @@ export const RoomInteriorView: React.FC<RoomInteriorProps> = ({
       },
     ]);
     setShowGiftModal(false);
+    void verifyRoomControl('gift', { giftId: gift.id });
   };
 
   const handleSeatClick = async (seat: RoomSeat) => {
@@ -768,6 +823,10 @@ export const RoomInteriorView: React.FC<RoomInteriorProps> = ({
     await verifyRoomControl('update_background', {
       backgroundTheme: draftBgTheme,
       backgroundUrl: draftBgUrl,
+    });
+    void updateRoomFirestore(room.id, {
+      backgroundTheme: draftBgTheme,
+      backgroundUrl: draftBgUrl || undefined,
     });
     const nextRoom: RoomItem = {
       ...room,
@@ -1114,6 +1173,26 @@ export const RoomInteriorView: React.FC<RoomInteriorProps> = ({
             >
               Allow Mic
             </button>
+          )}
+          {rtcSnapshot?.status === 'unconfigured' && (
+            <span className="px-1.5 py-0.2 rounded bg-amber-900/80 border border-amber-400/50 text-[8px] font-bold text-amber-200">
+              Agora Keys Missing
+            </span>
+          )}
+          {rtcSnapshot?.status === 'connecting' && (
+            <span className="px-1.5 py-0.2 rounded bg-zinc-800 text-[8px] font-bold text-zinc-200">
+              Connecting Audio...
+            </span>
+          )}
+          {rtcSnapshot?.status === 'error' && (
+            <span className="px-1.5 py-0.2 rounded bg-red-950/85 border border-red-400/50 text-[8px] font-bold text-red-200">
+              Audio Error
+            </span>
+          )}
+          {rtcSnapshot?.status === 'connected' && (
+            <span className="px-1.5 py-0.2 rounded bg-emerald-950/85 border border-emerald-400/40 text-[8px] font-bold text-emerald-300">
+              Voice Live
+            </span>
           )}
           <span className="px-1.5 py-0.2 rounded bg-purple-700/60 text-[8px] font-bold text-white uppercase">
             {currentUserRole}
@@ -2030,6 +2109,10 @@ export const RoomInteriorView: React.FC<RoomInteriorProps> = ({
                       title: room.title,
                       announcement: room.announcement,
                       privacy: room.privacy,
+                    });
+                    void updateRoomFirestore(room.id, {
+                      title: room.title,
+                      announcement: room.announcement,
                     });
                     onRoomUpdated?.(room);
                     notify('Room settings saved');

@@ -405,6 +405,7 @@ export interface FirestoreRoomRecord {
   roomCode: string;
   hostUid: string;
   hostName: string;
+  hostAvatar?: string;
   channelName: string;
   title: string;
   category: string;
@@ -519,6 +520,7 @@ export async function createRoomFirestore(params: {
   roomId: string;
   roomCode: string;
   hostName: string;
+  hostAvatar?: string;
   channelName: string;
   title: string;
   category: 'Audio' | 'Party' | 'Music' | 'Chat' | 'Gaming' | 'Public' | 'Private' | 'Friends';
@@ -529,6 +531,7 @@ export async function createRoomFirestore(params: {
   const uid = auth.currentUser?.uid;
   if (!uid) return;
   const safeId = params.roomId.replace(/[^a-zA-Z0-9_-]/g, '_');
+  const safeCover = safeFirestoreImageUrl(params.hostAvatar);
   try {
     await setDoc(doc(db, 'rooms', safeId), {
       roomCode: params.roomCode.slice(0, 16),
@@ -538,6 +541,7 @@ export async function createRoomFirestore(params: {
       title: params.title.slice(0, 80),
       category: params.category,
       privacy: params.privacy,
+      ...(safeCover ? { coverUrl: safeCover } : {}),
       ...(params.backgroundTheme ? { backgroundTheme: params.backgroundTheme } : {}),
       ...(params.backgroundUrl ? { backgroundUrl: params.backgroundUrl.slice(0, 500) } : {}),
       chatEnabled: true,
@@ -599,6 +603,7 @@ export function subscribeActiveRoomsFirestore(
             roomCode: String(data.roomCode || ''),
             hostUid: String(data.hostUid || ''),
             hostName: String(data.hostName || 'Host'),
+            hostAvatar: typeof data.coverUrl === 'string' ? data.coverUrl : undefined,
             channelName: String(data.channelName || `room_${d.id}`),
             title: String(data.title || 'Party Room'),
             category: String(data.category || 'Party'),

@@ -252,7 +252,14 @@ export const LiveVideoScreen: React.FC<LiveVideoModuleProps> = ({
       guestApproved: isOwner,
     }).catch(() => {});
 
-    const joinRes = await joinLiveStreamWithStatusApi(stream.backendStreamId).catch(() => ({
+    const joinRes = await joinLiveStreamWithStatusApi(stream.backendStreamId, {
+      hostId: stream.hostId,
+      hostName: stream.hostName,
+      hostAvatar: stream.avatar,
+      channelName: stream.channelName,
+      title: stream.title,
+      category: stream.feedBucket,
+    }).catch(() => ({
       ok: false as const,
       status: 500,
       error: 'Network error joining stream',
@@ -283,9 +290,7 @@ export const LiveVideoScreen: React.FC<LiveVideoModuleProps> = ({
         guestApproved={guestApproved}
         onGuestApprovedChange={setGuestApproved}
         onRoleChange={async (nextRole, nextGrants, nextGuestApproved) => {
-          setSessionRole(nextRole);
           if (nextGrants) setCoHostGrants(nextGrants);
-          if (typeof nextGuestApproved === 'boolean') setGuestApproved(nextGuestApproved);
           await createBackendSession({
             userId: effectiveUserId,
             username: user.name,
@@ -295,6 +300,8 @@ export const LiveVideoScreen: React.FC<LiveVideoModuleProps> = ({
             guestApproved:
               typeof nextGuestApproved === 'boolean' ? nextGuestApproved : guestApproved,
           }).catch(() => {});
+          setSessionRole(nextRole);
+          if (typeof nextGuestApproved === 'boolean') setGuestApproved(nextGuestApproved);
         }}
         onMinimize={() => {
           const isOwner = sessionRole === 'HOST' && (Boolean(ownStream) || activeStream.hostId === effectiveUserId);
@@ -672,7 +679,16 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
     if (isApprovedGuest && !isHost && liveGuestSelfRef.current) {
       agoraService.attachLiveGuestSelfContainer(liveGuestSelfRef.current);
     }
-  }, [cameraOn, guestCamOn, isHost, isApprovedGuest, rtcSnapshot?.remoteCount, localPreviewActive]);
+  }, [
+    cameraOn,
+    guestCamOn,
+    isHost,
+    isApprovedGuest,
+    rtcSnapshot?.remoteCount,
+    rtcSnapshot?.hostRemoteVideoActive,
+    rtcSnapshot?.status,
+    localPreviewActive,
+  ]);
 
   // Subscribe to SSE real-time stream updates + fallback poll + 15s heartbeat + reliable viewer leave cleanup
   useEffect(() => {
@@ -703,10 +719,8 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
       }
       const amGuest = found.approvedGuests.some((g) => g.userId === effectiveUserId);
       if (amGuest && !guestApproved && !isHost) {
-        onGuestApprovedChange(true);
         void onRoleChange('GUEST', undefined, true);
       } else if (!amGuest && guestApproved && !isHost) {
-        onGuestApprovedChange(false);
         void onRoleChange('VIEWER', undefined, false);
       }
     };
@@ -1041,10 +1055,10 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
                   ? 'bg-amber-950/80 border-amber-400/50 text-amber-200'
                   : rtcSnapshot?.status === 'connected'
                   ? 'bg-emerald-950/80 border-emerald-400/50 text-emerald-300'
-                  : localPreviewActive && cameraOn
-                  ? 'bg-emerald-950/80 border-emerald-400/50 text-emerald-300'
                   : rtcSnapshot?.status === 'unconfigured'
                   ? 'bg-amber-950/80 border-amber-400/50 text-amber-200'
+                  : localPreviewActive && cameraOn
+                  ? 'bg-emerald-950/80 border-emerald-400/50 text-emerald-300'
                   : 'bg-black/65 border-white/20 text-zinc-300'
               }`}
             >
@@ -1052,10 +1066,12 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
                 ? 'Camera Permission Required'
                 : rtcSnapshot?.status === 'connected'
                 ? 'Agora Live Connected'
+                : rtcSnapshot?.status === 'unconfigured'
+                ? localPreviewActive && cameraOn
+                  ? `Local Preview (${cameraFront ? 'Front' : 'Rear'}) · Agora Keys Needed`
+                  : 'Agora Keys Required for Remote Broadcast'
                 : localPreviewActive && cameraOn
                 ? `Live Camera (${cameraFront ? 'Front' : 'Rear'})`
-                : rtcSnapshot?.status === 'unconfigured'
-                ? 'Agora Keys Required for Remote Broadcast'
                 : rtcSnapshot?.status === 'connecting'
                 ? 'Connecting Agora...'
                 : sessionRole}
@@ -1212,8 +1228,7 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
             type="button"
             onClick={async () => {
               await runServerLiveAction('leave_guest');
-              onGuestApprovedChange(false);
-              void onRoleChange('VIEWER', undefined, false);
+              await onRoleChange('VIEWER', undefined, false);
               notify('Left guest stage');
             }}
             className="px-2.5 py-1 rounded-full bg-black/75 border border-red-400/60 text-[9px] font-bold text-red-300"
@@ -1579,6 +1594,7 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
               onClick={async () => {
                 const ok = await runServerLiveAction('update_title', { title: liveTitle });
                 if (ok) {
+                  void updateLiveSessionFirestore(stream.backendStreamId, { title: liveTitle });
                   setActiveSheet(null);
                   notify('Broadcast title updated');
                 }

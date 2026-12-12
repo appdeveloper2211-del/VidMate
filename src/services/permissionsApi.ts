@@ -33,6 +33,16 @@ const BACKEND_BASE = (import.meta.env.VITE_BACKEND_URL || '').replace(/\/$/, '')
 let activeBearerToken: string | null = null;
 let firebaseIdToken: string | null = null;
 let tokenProvider: ((forceRefresh?: boolean) => Promise<string | null>) | null = null;
+let lastSessionParams: {
+  userId?: string;
+  username?: string;
+  avatar?: string;
+  role: SystemRole;
+  coHostGrants?: Partial<CoHostGrants>;
+  guestApproved?: boolean;
+  sandboxTestId?: string;
+} | null = null;
+let pendingSessionRecovery: Promise<string | null> | null = null;
 
 export function apiUrl(path: string): string {
   return `${BACKEND_BASE}${path}`;
@@ -69,6 +79,89 @@ async function ensureAuthHeader(): Promise<string | null> {
     }
   }
   return null;
+}
+
+async function recoverAuthHeader(): Promise<string | null> {
+  if (pendingSessionRecovery) return pendingSessionRecovery;
+  pendingSessionRecovery = (async () => {
+    activeBearerToken = null;
+    if (tokenProvider && !lastSessionParams?.sandboxTestId) {
+      const fresh = await tokenProvider(true).catch(() => null);
+      if (fresh) {
+        firebaseIdToken = fresh;
+      }
+    }
+    if (lastSessionParams) {
+      try {
+        const res = await fetch(apiUrl('/api/auth/session'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ...lastSessionParams,
+            firebaseIdToken: lastSessionParams.sandboxTestId
+              ? undefined
+              : firebaseIdToken || undefined,
+          }),
+        });
+        const contentType = res.headers.get('content-type') || '';
+        if (res.ok && contentType.includes('application/json')) {
+          const data = await res.json();
+          if (data?.token) {
+            activeBearerToken = data.token;
+            return `Bearer ${activeBearerToken}`;
+          }
+        }
+      } catch {
+        // fall through to Firebase ID token if available
+      }
+    }
+    if (firebaseIdToken) {
+      return `Bearer ${firebaseIdToken}`;
+    }
+    return null;
+  })();
+
+  try {
+    return await pendingSessionRecovery;
+  } finally {
+    pendingSessionRecovery = null;
+  }
+}
+
+async function authFetch(path: string, init: RequestInit = {}): Promise<Response> {
+  const authHeader = await ensureAuthHeader();
+  const buildHeaders = (headerVal: string | null) => {
+    const headers = new Headers(init.headers || {});
+    if (headerVal) {
+      headers.set('Authorization', headerVal);
+    }
+    return headers;
+  };
+
+  let res = await fetch(apiUrl(path), {
+    ...init,
+    headers: buildHeaders(authHeader),
+  });
+
+  if (res.status === 401) {
+    const recovered = await recoverAuthHeader();
+    if (recovered) {
+      res = await fetch(apiUrl(path), {
+        ...init,
+        headers: buildHeaders(recovered),
+      });
+    }
+  }
+
+  return res;
+}
+
+async function safeParseJson<T = Record<string, unknown>>(res: Response): Promise<T | null> {
+  const contentType = res.headers.get('content-type') || '';
+  if (!contentType.includes('application/json')) {
+    return null;
+  }
+  return res.json().catch(() => null);
 }
 
 export interface RealtimeEventHandlers {
@@ -126,7 +219,12 @@ export async function fetchBackendHealth(): Promise<{
   try {
     const res = await fetch(apiUrl('/api/health'));
     if (!res.ok) return null;
-    return await res.json();
+    const data = await safeParseJson<{
+      ok: boolean;
+      agoraConfigured: boolean;
+      firebaseAdminReady: boolean;
+    }>(res);
+    return data && data.ok ? data : null;
   } catch {
     return null;
   }
@@ -135,6 +233,7 @@ export async function fetchBackendHealth(): Promise<{
 export function clearBackendSessionToken() {
   activeBearerToken = null;
   firebaseIdToken = null;
+  lastSessionParams = null;
 }
 
 export async function createBackendSession(params: {
@@ -146,6 +245,10 @@ export async function createBackendSession(params: {
   guestApproved?: boolean;
   sandboxTestId?: string;
 }) {
+  if (!params.sandboxTestId && !firebaseIdToken && tokenProvider) {
+    const fresh = await tokenProvider(false).catch(() => null);
+    if (fresh) firebaseIdToken = fresh;
+  }
   const res = await fetch(apiUrl('/api/auth/session'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -154,12 +257,13 @@ export async function createBackendSession(params: {
       firebaseIdToken: params.sandboxTestId ? undefined : firebaseIdToken || undefined,
     }),
   });
-  if (!res.ok) {
+  const data = await safeParseJson<Record<string, unknown>>(res);
+  if (!res.ok || !data || typeof data.token !== 'string') {
     throw new Error('Failed to create role session');
   }
-  const data = await res.json();
   activeBearerToken = data.token;
-  return data as {
+  lastSessionParams = { ...params };
+  return data as unknown as {
     token: string;
     userId: string;
     username: string;
@@ -179,8 +283,8 @@ export async function fetchDevSandboxApi(): Promise<{
   try {
     const res = await fetch(apiUrl('/api/dev/sandbox'));
     if (!res.ok) return { accounts: [] };
-    const data = await res.json();
-    return { accounts: Array.isArray(data.accounts) ? data.accounts : [] };
+    const data = await safeParseJson<{ accounts?: Array<{ profile: ServerUserProfile; coins: number }> }>(res);
+    return { accounts: Array.isArray(data?.accounts) ? data.accounts : [] };
   } catch {
     return { accounts: [] };
   }
@@ -194,7 +298,7 @@ export async function seedDevSandboxApi(): Promise<{
   try {
     const res = await fetch(apiUrl('/api/dev/sandbox/seed'), { method: 'POST' });
     if (!res.ok) return null;
-    return await res.json();
+    return await safeParseJson(res);
   } catch {
     return null;
   }
@@ -222,26 +326,37 @@ export async function requestAgoraRtcToken(params: {
       unconfigured?: boolean;
     }
 > {
-  const authHeader = await ensureAuthHeader();
-  const res = await fetch(apiUrl('/api/agora/token'), {
+  const res = await authFetch('/api/agora/token', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      ...(authHeader ? { Authorization: authHeader } : {}),
     },
     body: JSON.stringify(params),
   });
 
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
+  const data = (await safeParseJson<Record<string, unknown>>(res)) || {};
+  if (!res.ok || typeof data.token !== 'string') {
     return {
       ok: false,
       status: res.status,
-      error: data.error || `Failed to obtain RTC token (${res.status})`,
+      error:
+        typeof data.error === 'string'
+          ? data.error
+          : `Failed to obtain RTC token (${res.status})`,
       unconfigured: res.status === 503,
     };
   }
-  return { ok: true, ...data };
+  return {
+    ok: true,
+    ...(data as {
+      token: string;
+      appId: string;
+      uid: number;
+      channelName: string;
+      role: 'publisher' | 'subscriber';
+      expiresAt: number;
+    }),
+  };
 }
 
 // ==========================================
@@ -251,8 +366,8 @@ export async function fetchActiveLiveStreams(): Promise<ServerLiveStream[]> {
   try {
     const res = await fetch(apiUrl('/api/live/streams'));
     if (!res.ok) return [];
-    const data = await res.json();
-    return Array.isArray(data.streams) ? data.streams : [];
+    const data = await safeParseJson<{ streams?: ServerLiveStream[] }>(res);
+    return Array.isArray(data?.streams) ? data.streams : [];
   } catch {
     return [];
   }
@@ -265,16 +380,15 @@ export async function createOwnLiveStream(
 ): Promise<ServerLiveStream | null> {
   const authHeader = await ensureAuthHeader();
   if (!authHeader) return null;
-  const res = await fetch(apiUrl('/api/live/streams'), {
+  const res = await authFetch('/api/live/streams', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      Authorization: authHeader,
     },
     body: JSON.stringify({ title, coverTheme, category }),
   });
   if (!res.ok) return null;
-  const data = await res.json().catch(() => null);
+  const data = await safeParseJson<{ stream?: ServerLiveStream }>(res);
   return data?.stream || null;
 }
 
@@ -282,30 +396,44 @@ export async function fetchLiveStreamDetailApi(streamId: string): Promise<Server
   try {
     const res = await fetch(apiUrl(`/api/live/streams/${encodeURIComponent(streamId)}`));
     if (!res.ok) return null;
-    const data = await res.json().catch(() => null);
+    const data = await safeParseJson<{ stream?: ServerLiveStream }>(res);
     return data?.stream || null;
   } catch {
     return null;
   }
 }
 
-export async function joinLiveStreamApi(streamId: string): Promise<ServerLiveStream | null> {
-  const res = await joinLiveStreamWithStatusApi(streamId);
+export interface LiveStreamHydratePayload {
+  hostId: string;
+  hostName: string;
+  hostAvatar?: string;
+  channelName?: string;
+  title: string;
+  category?: 'Following' | 'Popular';
+}
+
+export async function joinLiveStreamApi(
+  streamId: string,
+  hydrate?: LiveStreamHydratePayload
+): Promise<ServerLiveStream | null> {
+  const res = await joinLiveStreamWithStatusApi(streamId, hydrate);
   return res.stream || null;
 }
 
 export async function joinLiveStreamWithStatusApi(
-  streamId: string
+  streamId: string,
+  hydrate?: LiveStreamHydratePayload
 ): Promise<{ ok: boolean; status: number; error?: string; stream?: ServerLiveStream }> {
   const authHeader = await ensureAuthHeader();
   if (!authHeader) return { ok: false, status: 401, error: 'Unauthorized' };
-  const res = await fetch(apiUrl(`/api/live/streams/${encodeURIComponent(streamId)}/join`), {
+  const res = await authFetch(`/api/live/streams/${encodeURIComponent(streamId)}/join`, {
     method: 'POST',
-    headers: { Authorization: authHeader },
+    headers: hydrate ? { 'Content-Type': 'application/json' } : undefined,
+    body: hydrate ? JSON.stringify({ hydrate }) : undefined,
   });
-  const data = await res.json().catch(() => ({}));
+  const data = (await safeParseJson<{ error?: string; stream?: ServerLiveStream }>(res)) || {};
   return {
-    ok: res.ok,
+    ok: res.ok && Boolean(data.stream),
     status: res.status,
     error: data?.error,
     stream: data?.stream,
@@ -316,9 +444,8 @@ export async function heartbeatLiveStreamApi(streamId: string): Promise<boolean>
   const authHeader = await ensureAuthHeader();
   if (!authHeader) return false;
   try {
-    const res = await fetch(apiUrl(`/api/live/streams/${encodeURIComponent(streamId)}/heartbeat`), {
+    const res = await authFetch(`/api/live/streams/${encodeURIComponent(streamId)}/heartbeat`, {
       method: 'POST',
-      headers: { Authorization: authHeader },
     });
     return res.ok;
   } catch {
@@ -329,9 +456,8 @@ export async function heartbeatLiveStreamApi(streamId: string): Promise<boolean>
 export async function leaveLiveStreamApi(streamId: string): Promise<boolean> {
   const authHeader = await ensureAuthHeader();
   if (!authHeader) return false;
-  const res = await fetch(apiUrl(`/api/live/streams/${encodeURIComponent(streamId)}/leave`), {
+  const res = await authFetch(`/api/live/streams/${encodeURIComponent(streamId)}/leave`, {
     method: 'POST',
-    headers: { Authorization: authHeader },
   });
   return res.ok;
 }
@@ -357,11 +483,10 @@ export function sendBeaconLeaveLive(streamId: string): void {
 export async function endLiveStreamApi(streamId: string): Promise<{ ok: boolean; error?: string }> {
   const authHeader = await ensureAuthHeader();
   if (!authHeader) return { ok: false, error: 'Unauthorized' };
-  const res = await fetch(apiUrl(`/api/live/streams/${encodeURIComponent(streamId)}/end`), {
+  const res = await authFetch(`/api/live/streams/${encodeURIComponent(streamId)}/end`, {
     method: 'POST',
-    headers: { Authorization: authHeader },
   });
-  const data = await res.json().catch(() => ({}));
+  const data = (await safeParseJson<{ error?: string }>(res)) || {};
   return { ok: res.ok, error: data.error };
 }
 
@@ -370,17 +495,15 @@ export async function dispatchLiveAction(
   action: string,
   payload: Record<string, unknown> = {}
 ): Promise<{ ok: boolean; status: number; error?: string; stream?: ServerLiveStream }> {
-  const authHeader = await ensureAuthHeader();
-  const res = await fetch(apiUrl(`/api/live/streams/${encodeURIComponent(streamId)}/action`), {
+  const res = await authFetch(`/api/live/streams/${encodeURIComponent(streamId)}/action`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      ...(authHeader ? { Authorization: authHeader } : {}),
     },
     body: JSON.stringify({ action, ...payload }),
   });
 
-  const data = await res.json().catch(() => ({}));
+  const data = (await safeParseJson<{ error?: string; stream?: ServerLiveStream }>(res)) || {};
   return {
     ok: res.ok,
     status: res.status,
@@ -396,8 +519,8 @@ export async function fetchActiveRoomsApi(): Promise<ServerRoom[]> {
   try {
     const res = await fetch(apiUrl('/api/rooms'));
     if (!res.ok) return [];
-    const data = await res.json();
-    return Array.isArray(data.rooms) ? data.rooms : [];
+    const data = await safeParseJson<{ rooms?: ServerRoom[] }>(res);
+    return Array.isArray(data?.rooms) ? data.rooms : [];
   } catch {
     return [];
   }
@@ -406,11 +529,9 @@ export async function fetchActiveRoomsApi(): Promise<ServerRoom[]> {
 export async function fetchRoomDetailApi(roomId: string): Promise<ServerRoom | null> {
   const authHeader = await ensureAuthHeader();
   if (!authHeader) return null;
-  const res = await fetch(apiUrl(`/api/rooms/${encodeURIComponent(roomId)}`), {
-    headers: { Authorization: authHeader },
-  });
+  const res = await authFetch(`/api/rooms/${encodeURIComponent(roomId)}`);
   if (!res.ok) return null;
-  const data = await res.json().catch(() => null);
+  const data = await safeParseJson<{ room?: ServerRoom }>(res);
   return data?.room || null;
 }
 
@@ -426,28 +547,44 @@ export async function createServerRoom(params: {
 }): Promise<ServerRoom | null> {
   const authHeader = await ensureAuthHeader();
   if (!authHeader) return null;
-  const res = await fetch(apiUrl('/api/rooms'), {
+  const res = await authFetch('/api/rooms', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      Authorization: authHeader,
     },
     body: JSON.stringify(params),
   });
   if (!res.ok) return null;
-  const data = await res.json().catch(() => null);
+  const data = await safeParseJson<{ room?: ServerRoom }>(res);
   return data?.room || null;
 }
 
-export async function joinRoomApi(roomId: string): Promise<ServerRoom | null> {
+export interface RoomHydratePayload {
+  roomCode: string;
+  channelName?: string;
+  title: string;
+  category?: string;
+  privacy?: 'Public' | 'Private' | 'Friends Only';
+  hostId: string;
+  hostName: string;
+  hostAvatar?: string;
+  backgroundTheme?: 'Royal' | 'Luxury' | 'Neon' | 'Nature' | 'Galaxy';
+  backgroundUrl?: string;
+}
+
+export async function joinRoomApi(
+  roomId: string,
+  hydrate?: RoomHydratePayload
+): Promise<ServerRoom | null> {
   const authHeader = await ensureAuthHeader();
   if (!authHeader) return null;
-  const res = await fetch(apiUrl(`/api/rooms/${encodeURIComponent(roomId)}/join`), {
+  const res = await authFetch(`/api/rooms/${encodeURIComponent(roomId)}/join`, {
     method: 'POST',
-    headers: { Authorization: authHeader },
+    headers: hydrate ? { 'Content-Type': 'application/json' } : undefined,
+    body: hydrate ? JSON.stringify({ hydrate }) : undefined,
   });
   if (!res.ok) return null;
-  const data = await res.json().catch(() => null);
+  const data = await safeParseJson<{ room?: ServerRoom }>(res);
   return data?.room || null;
 }
 
@@ -455,9 +592,8 @@ export async function heartbeatRoomApi(roomId: string): Promise<boolean> {
   const authHeader = await ensureAuthHeader();
   if (!authHeader) return false;
   try {
-    const res = await fetch(apiUrl(`/api/rooms/${encodeURIComponent(roomId)}/heartbeat`), {
+    const res = await authFetch(`/api/rooms/${encodeURIComponent(roomId)}/heartbeat`, {
       method: 'POST',
-      headers: { Authorization: authHeader },
     });
     return res.ok;
   } catch {
@@ -468,9 +604,8 @@ export async function heartbeatRoomApi(roomId: string): Promise<boolean> {
 export async function leaveRoomApi(roomId: string): Promise<boolean> {
   const authHeader = await ensureAuthHeader();
   if (!authHeader) return false;
-  const res = await fetch(apiUrl(`/api/rooms/${encodeURIComponent(roomId)}/leave`), {
+  const res = await authFetch(`/api/rooms/${encodeURIComponent(roomId)}/leave`, {
     method: 'POST',
-    headers: { Authorization: authHeader },
   });
   return res.ok;
 }
@@ -496,11 +631,10 @@ export function sendBeaconLeaveRoom(roomId: string): void {
 export async function endRoomApi(roomId: string): Promise<{ ok: boolean; error?: string }> {
   const authHeader = await ensureAuthHeader();
   if (!authHeader) return { ok: false, error: 'Unauthorized' };
-  const res = await fetch(apiUrl(`/api/rooms/${encodeURIComponent(roomId)}/end`), {
+  const res = await authFetch(`/api/rooms/${encodeURIComponent(roomId)}/end`, {
     method: 'POST',
-    headers: { Authorization: authHeader },
   });
-  const data = await res.json().catch(() => ({}));
+  const data = (await safeParseJson<{ error?: string }>(res)) || {};
   return { ok: res.ok, error: data.error };
 }
 
@@ -509,17 +643,15 @@ export async function dispatchRoomControl(
   action: string,
   payload: Record<string, unknown> = {}
 ): Promise<{ ok: boolean; status: number; error?: string; room?: ServerRoom }> {
-  const authHeader = await ensureAuthHeader();
-  const res = await fetch(apiUrl(`/api/rooms/${encodeURIComponent(roomId)}/control`), {
+  const res = await authFetch(`/api/rooms/${encodeURIComponent(roomId)}/control`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      ...(authHeader ? { Authorization: authHeader } : {}),
     },
     body: JSON.stringify({ action, ...payload }),
   });
 
-  const data = await res.json().catch(() => ({}));
+  const data = (await safeParseJson<{ error?: string; room?: ServerRoom }>(res)) || {};
   return { ok: res.ok, status: res.status, error: data.error, room: data.room };
 }
 

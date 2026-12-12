@@ -172,12 +172,35 @@ export async function testFirestoreConnection(): Promise<{
   }
 }
 
+export function getCurrentAuthDomainDiagnostics() {
+  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  const hostname = typeof window !== 'undefined' ? window.location.hostname : '';
+  return {
+    origin,
+    hostname,
+    authDomain: firebaseConfig.authDomain,
+    projectId: firebaseConfig.projectId,
+  };
+}
+
 export function getFirebaseAuthErrorMessage(error: unknown): string {
   const code =
     typeof error === 'object' && error !== null && 'code' in error
       ? String((error as { code: unknown }).code)
       : '';
+  const currentHost =
+    typeof window !== 'undefined' && window.location.hostname
+      ? window.location.hostname
+      : 'this domain';
   switch (code) {
+    case 'auth/unauthorized-domain':
+      return `Domain "${currentHost}" is not authorized in Firebase Authentication. Add "${currentHost}" under Firebase Console → Authentication → Settings → Authorized domains.`;
+    case 'auth/cancelled-popup-request':
+      return 'Another sign-in popup is already open. Please complete or close it and try again.';
+    case 'auth/account-exists-with-different-credential':
+      return 'An account already exists with the same email using a different sign-in method.';
+    case 'auth/network-request-failed':
+      return 'Network error communicating with Firebase Authentication. Check your internet connection and try again.';
     case 'auth/invalid-email':
       return 'Please enter a valid email address.';
     case 'auth/user-disabled':

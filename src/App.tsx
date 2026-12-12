@@ -630,13 +630,10 @@ function VidMateAppContent() {
         } catch {
           hadPriorAuthUid = false;
         }
-        const activeLocalUser = hadPriorAuthUid ? resetLocalSessionState() : user;
-        await createBackendSession({
-          userId: activeLocalUser.id,
-          username: activeLocalUser.name,
-          avatar: activeLocalUser.avatar,
-          role: 'VIEWER',
-        }).catch(() => {});
+        if (hadPriorAuthUid) {
+          resetLocalSessionState();
+        }
+        clearBackendSessionToken();
         setHasAuthenticatedSession(false);
         setAuthResolved(true);
       } else {
@@ -1206,7 +1203,35 @@ function VidMateAppContent() {
           />
         );
       case 'guest':
-        return <GuestLiveScreen onNavigate={navigateTopLevel} />;
+        return (
+          <GuestLiveScreen
+            onNavigate={navigateTopLevel}
+            onSelectStream={(s) => {
+              const effectiveUid = user.uid || user.id;
+              const isOwn = Boolean(s.hostId && effectiveUid && s.hostId === effectiveUid);
+              const count = Math.max(1, Number(s.viewers || 1));
+              setRestoreLivePayload({
+                isOwnBroadcast: isOwn,
+                stream: {
+                  id: s.id,
+                  hostId: s.hostId,
+                  hostName: s.hostName,
+                  avatar: s.hostAvatar || DEFAULT_AVATAR_SVG,
+                  thumbnail: s.hostAvatar || DEFAULT_AVATAR_SVG,
+                  viewers: count >= 1000 ? `${(count / 1000).toFixed(1)}K` : String(count),
+                  viewerCount: count,
+                  category: s.category === 'Following' ? 'Following' : 'Popular',
+                  title: s.title || `${s.hostName} Live`,
+                  level: s.level || 0,
+                  vipLevel: s.vipLevel || 0,
+                  channelName: s.channelName,
+                  isLive: s.isLive,
+                },
+              });
+              navigateTopLevel('live');
+            }}
+          />
+        );
       case 'rooms':
         return (
           <RoomsModuleScreen

@@ -639,7 +639,7 @@ class VidMateAgoraController {
     const guestContainer = this.liveGuestContainers.get(agoraUid);
     if (guestContainer && agoraUid !== this.liveHostAgoraUid) {
       try {
-        track.play(guestContainer);
+        track.play(guestContainer, { fit: 'cover' });
         return;
       } catch {
         // ignore
@@ -648,7 +648,7 @@ class VidMateAgoraController {
     if (this.liveVideoContainer && !this.liveIsHost) {
       if (this.liveHostAgoraUid === null || agoraUid === this.liveHostAgoraUid) {
         try {
-          track.play(this.liveVideoContainer);
+          track.play(this.liveVideoContainer, { fit: 'cover' });
         } catch {
           // ignore
         }
@@ -676,12 +676,12 @@ class VidMateAgoraController {
     if (!this.liveIsHost && this.liveRemoteVideoTracks.size > 0) {
       const hostKey =
         this.liveHostAgoraUid !== null ? String(this.liveHostAgoraUid) : undefined;
-      const hostTrack =
-        (hostKey ? this.liveRemoteVideoTracks.get(hostKey) : undefined) ||
-        this.liveRemoteVideoTracks.values().next().value;
+      const hostTrack = hostKey
+        ? this.liveRemoteVideoTracks.get(hostKey)
+        : this.liveRemoteVideoTracks.values().next().value;
       if (hostTrack) {
         try {
-          hostTrack.play(container);
+          hostTrack.play(container, { fit: 'cover' });
         } catch {
           // ignore
         }
@@ -725,7 +725,7 @@ class VidMateAgoraController {
     const track = this.liveRemoteVideoTracks.get(String(uid));
     if (track) {
       try {
-        track.play(container);
+        track.play(container, { fit: 'cover' });
       } catch {
         // ignore
       }
@@ -1018,6 +1018,14 @@ class VidMateAgoraController {
     expectedSeq: number
   ): Promise<{ ok: boolean; permissionDenied: boolean; error?: string }> {
     try {
+      if (this.roomLocalAudioTrack) {
+        await this.roomLocalAudioTrack.setEnabled(!this.roomMicMuted).catch(() => {});
+        if (!client.localTracks.includes(this.roomLocalAudioTrack)) {
+          await client.publish([this.roomLocalAudioTrack]);
+        }
+        this.startLocalMicAnalyser(this.roomLocalAudioTrack);
+        return { ok: true, permissionDenied: false };
+      }
       const track = await AgoraRTC.createMicrophoneAudioTrack({
         AEC: true,
         ANS: true,
@@ -1097,8 +1105,15 @@ class VidMateAgoraController {
       };
     }
 
-    await client.renewToken(tokenRes.token).catch(() => {});
-    await client.setClientRole('host').catch(() => {});
+    try {
+      await client.renewToken(tokenRes.token);
+      await client.setClientRole('host');
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to switch Agora audio role',
+      };
+    }
     if (mySeq !== this.roomJoinSeq) return { ok: false };
 
     const micPub = await this.publishRoomMicrophone(client, mySeq);
@@ -1724,7 +1739,6 @@ class VidMateAgoraController {
       this.stopNativeCameraPreview();
       if (this.localVideoTrack) {
         try {
-          await this.localVideoTrack.setMuted(true).catch(() => {});
           await this.localVideoTrack.setEnabled(false);
         } catch {
           // If setEnabled(false) fails on stale track, tear it down cleanly so camera turns off
@@ -1749,10 +1763,16 @@ class VidMateAgoraController {
     if (this.localVideoTrack) {
       try {
         await this.localVideoTrack.setEnabled(true);
-        await this.localVideoTrack.setMuted(false).catch(() => {});
         const localTarget = this.getLocalVideoTargetContainer();
         if (localTarget) {
           this.localVideoTrack.play(localTarget, { mirror: this.facingMode === 'user', fit: 'cover' });
+        }
+        if (
+          this.liveClient &&
+          this.canPublishLive &&
+          !this.liveClient.localTracks.includes(this.localVideoTrack)
+        ) {
+          await this.liveClient.publish([this.localVideoTrack]).catch(() => {});
         }
         this.emitLiveSnapshot({
           cameraOn: true,
