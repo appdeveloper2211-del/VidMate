@@ -24,19 +24,6 @@ function isPermissionDeniedError(err: unknown): boolean {
   );
 }
 
-async function queryPermissionState(
-  name: 'camera' | 'microphone'
-): Promise<'granted' | 'denied' | 'prompt' | 'unknown'> {
-  try {
-    if (typeof navigator === 'undefined' || !navigator.permissions?.query) {
-      return 'unknown';
-    }
-    const res = await navigator.permissions.query({ name: name as PermissionName });
-    return res.state;
-  } catch {
-    return 'unknown';
-  }
-}
 
 export type RtcConnectionStatus =
   | 'disconnected'
@@ -92,9 +79,11 @@ class VidMateAgoraController {
   private liveSpeakerMuted = false;
   private localPreviewStream: MediaStream | null = null;
   private localPreviewVideoEl: HTMLVideoElement | null = null;
+  private localNativeAudioStream: MediaStream | null = null;
   private activeDeviceId: string | null = null;
 
   private roomLocalAudioTrack: IMicrophoneAudioTrack | null = null;
+  private roomNativeAudioStream: MediaStream | null = null;
   private roomRemoteAudioTracks = new Map<string, IRemoteAudioTrack>();
   private roomCanSpeak = false;
   private roomMicMuted = false;
@@ -107,7 +96,7 @@ class VidMateAgoraController {
   private liveRemoteVideoTracks = new Map<string, IRemoteVideoTrack>();
   private liveRemoteAudioTracks = new Map<string, IRemoteAudioTrack>();
 
-  private currentSpeakerVolume = 85;
+  private currentSpeakerVolume = 100;
   private facingMode: 'user' | 'environment' = 'user';
   private autoplayBlocked = false;
   private autoplayGestureHooked = false;
@@ -263,11 +252,14 @@ class VidMateAgoraController {
     }
   }
 
-  private startLocalMicAnalyser(track: IMicrophoneAudioTrack | null): void {
+  private startLocalMicAnalyser(trackOrStream: IMicrophoneAudioTrack | MediaStream | null): void {
     this.stopLocalMicAnalyser();
-    if (!track || typeof window === 'undefined') return;
+    if (!trackOrStream || typeof window === 'undefined') return;
     try {
-      const mediaTrack = track.getMediaStreamTrack?.();
+      const mediaTrack =
+        trackOrStream instanceof MediaStream
+          ? trackOrStream.getAudioTracks()[0]
+          : trackOrStream.getMediaStreamTrack?.();
       if (!mediaTrack) return;
       const AudioCtx =
         window.AudioContext ||
@@ -297,12 +289,12 @@ class VidMateAgoraController {
           sum += data[i];
         }
         const avg = sum / data.length;
-        if (avg > 12) {
+        if (avg > 8) {
           const had = this.activeSpeakersLastSeen.has(this.roomLocalAgoraUid);
           this.activeSpeakersLastSeen.set(this.roomLocalAgoraUid, Date.now());
           if (!had) this.notifyActiveSpeakers();
         }
-      }, 140);
+      }, 130);
     } catch {
       // Ignore Web Audio analyser restriction
     }
@@ -314,6 +306,133 @@ class VidMateAgoraController {
 
   public isLocalCameraActive(): boolean {
     return Boolean(this.localVideoTrack || this.localPreviewStream);
+  }
+
+  private stopNativeMicCapture(): void {
+    if (this.localNativeAudioStream) {
+      this.localNativeAudioStream.getTracks().forEach((t) => {
+        try {
+          t.stop();
+        } catch {
+          // ignore
+        }
+      });
+      this.localNativeAudioStream = null;
+    }
+  }
+
+  private async startNativeMicCapture(): Promise<{
+    ok: boolean;
+    permissionDenied?: boolean;
+    error?: string;
+  }> {
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.mediaDevices ||
+      typeof navigator.mediaDevices.getUserMedia !== 'function'
+    ) {
+      return { ok: false, error: 'Microphone capture is unavailable in this browser.' };
+    }
+    if (this.localNativeAudioStream) {
+      const tracks = this.localNativeAudioStream.getAudioTracks();
+      if (tracks.some((t) => t.readyState === 'live')) {
+        tracks.forEach((t) => {
+          t.enabled = this.liveMicEnabled;
+        });
+        return { ok: true };
+      }
+      this.stopNativeMicCapture();
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+        video: false,
+      });
+      stream.getAudioTracks().forEach((t) => {
+        t.enabled = this.liveMicEnabled;
+      });
+      this.localNativeAudioStream = stream;
+      return { ok: true };
+    } catch (err) {
+      const denied = isPermissionDeniedError(err);
+      return {
+        ok: false,
+        permissionDenied: denied,
+        error: denied
+          ? 'Microphone permission denied. Allow microphone access in browser settings.'
+          : err instanceof Error
+          ? err.message
+          : 'Unable to access microphone.',
+      };
+    }
+  }
+
+  private stopRoomNativeMicCapture(): void {
+    if (this.roomNativeAudioStream) {
+      this.roomNativeAudioStream.getTracks().forEach((t) => {
+        try {
+          t.stop();
+        } catch {
+          // ignore
+        }
+      });
+      this.roomNativeAudioStream = null;
+    }
+  }
+
+  private async startRoomNativeMicCapture(): Promise<{
+    ok: boolean;
+    permissionDenied?: boolean;
+    error?: string;
+  }> {
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.mediaDevices ||
+      typeof navigator.mediaDevices.getUserMedia !== 'function'
+    ) {
+      return { ok: false, error: 'Microphone capture is unavailable in this browser.' };
+    }
+    if (this.roomNativeAudioStream) {
+      const tracks = this.roomNativeAudioStream.getAudioTracks();
+      if (tracks.some((t) => t.readyState === 'live')) {
+        tracks.forEach((t) => {
+          t.enabled = !this.roomMicMuted;
+        });
+        return { ok: true };
+      }
+      this.stopRoomNativeMicCapture();
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+        video: false,
+      });
+      stream.getAudioTracks().forEach((t) => {
+        t.enabled = !this.roomMicMuted;
+      });
+      this.roomNativeAudioStream = stream;
+      this.startLocalMicAnalyser(stream);
+      return { ok: true };
+    } catch (err) {
+      const denied = isPermissionDeniedError(err);
+      return {
+        ok: false,
+        permissionDenied: denied,
+        error: denied
+          ? 'Microphone permission denied. Allow microphone access in browser settings.'
+          : err instanceof Error
+          ? err.message
+          : 'Unable to access microphone.',
+      };
+    }
   }
 
   private stopNativeCameraPreview(): void {
@@ -395,8 +514,9 @@ class VidMateAgoraController {
     try {
       const devices = await navigator.mediaDevices.enumerateDevices();
       const videoInputs = devices.filter((d) => d.kind === 'videoinput');
+      // On single-slot mobile drivers, return undefined deviceId so facingMode constraints switch lenses
       if (videoInputs.length <= 1) {
-        return { deviceId: videoInputs[0]?.deviceId, deviceCount: videoInputs.length };
+        return { deviceCount: videoInputs.length };
       }
 
       const currentId = this.getCurrentActiveVideoDeviceId();
@@ -405,31 +525,35 @@ class VidMateAgoraController {
       const matcher = targetFacing === 'environment' ? rearRegex : frontRegex;
 
       const labeledMatch = videoInputs.find(
-        (d) => d.deviceId !== currentId && matcher.test(d.label || '')
+        (d) => d.deviceId && d.deviceId !== currentId && matcher.test(d.label || '')
       );
       if (labeledMatch) {
         return { deviceId: labeledMatch.deviceId, deviceCount: videoInputs.length };
       }
 
-      // If switching cleanly away from current camera when labels are empty or generic
+      const currentIdx = videoInputs.findIndex((d) => d.deviceId === currentId);
+      if (currentIdx >= 0) {
+        const nextCam = videoInputs[(currentIdx + 1) % videoInputs.length];
+        if (nextCam?.deviceId && nextCam.deviceId !== currentId) {
+          return { deviceId: nextCam.deviceId, deviceCount: videoInputs.length };
+        }
+      }
+
       const otherDevice = videoInputs.find((d) => d.deviceId && d.deviceId !== currentId);
       if (otherDevice) {
         return { deviceId: otherDevice.deviceId, deviceCount: videoInputs.length };
       }
 
-      const fallbackIdx = targetFacing === 'environment' ? 1 : 0;
-      return {
-        deviceId: (videoInputs[fallbackIdx] || videoInputs[0])?.deviceId,
-        deviceCount: videoInputs.length,
-      };
+      return { deviceCount: videoInputs.length };
     } catch {
       return { deviceCount: 0 };
     }
   }
 
-  private async startNativeCameraPreview(): Promise<{
+  private async startNativeCameraPreview(preferFacingSwitch = false): Promise<{
     ok: boolean;
     permissionDenied?: boolean;
+    switchedHardware?: boolean;
     error?: string;
   }> {
     if (
@@ -440,22 +564,15 @@ class VidMateAgoraController {
       return { ok: false, error: 'Camera capture is unavailable in this browser environment.' };
     }
 
-    const camPerm = await queryPermissionState('camera');
-    if (camPerm === 'denied') {
-      return {
-        ok: false,
-        permissionDenied: true,
-        error: 'Camera permission is blocked. Enable camera access in browser settings and tap Retry.',
-      };
-    }
+    const prevDeviceId = this.getCurrentActiveVideoDeviceId();
 
-    // Release previous track before opening next lens (critical on mobile iOS/Android)
+    // Release previous track FIRST before opening next lens (critical on mobile iOS/Android)
     this.stopNativeCameraPreview();
 
-    const { deviceId } = await this.pickCameraDeviceId(this.facingMode);
+    const { deviceId, deviceCount } = await this.pickCameraDeviceId(this.facingMode);
     const tryConstraints: MediaStreamConstraints[] = [];
 
-    if (deviceId) {
+    if (deviceId && (!preferFacingSwitch || deviceCount > 1)) {
       tryConstraints.push({
         video: { deviceId: { exact: deviceId }, width: { ideal: 1280 }, height: { ideal: 720 } },
         audio: false,
@@ -493,15 +610,24 @@ class VidMateAgoraController {
       return { ok: false, permissionDenied, error: lastError };
     }
 
+    let switchedHardware = false;
     const activeTrack = stream.getVideoTracks()[0];
     if (activeTrack) {
       const settings = activeTrack.getSettings();
-      if (settings.deviceId) this.activeDeviceId = settings.deviceId;
+      if (settings.deviceId) {
+        if (prevDeviceId && settings.deviceId !== prevDeviceId) {
+          switchedHardware = true;
+        }
+        this.activeDeviceId = settings.deviceId;
+      }
+      if (settings.facingMode === this.facingMode) {
+        switchedHardware = true;
+      }
     }
 
     this.localPreviewStream = stream;
     this.mountNativePreviewElement();
-    return { ok: true };
+    return { ok: true, switchedHardware };
   }
 
   private playRemoteLiveVideoTrack(agoraUid: number, track: IRemoteVideoTrack): void {
@@ -531,7 +657,7 @@ class VidMateAgoraController {
     if (this.liveIsHost) {
       if (this.localVideoTrack && this.liveCameraOn) {
         try {
-          this.localVideoTrack.play(container);
+          this.localVideoTrack.play(container, { mirror: this.facingMode === 'user', fit: 'cover' });
         } catch {
           // ignore
         }
@@ -560,7 +686,7 @@ class VidMateAgoraController {
     if (!this.liveIsHost && !this.liveGuestSelfContainer) {
       if (this.localVideoTrack && this.liveCameraOn) {
         try {
-          this.localVideoTrack.play(container);
+          this.localVideoTrack.play(container, { mirror: this.facingMode === 'user', fit: 'cover' });
         } catch {
           // ignore
         }
@@ -575,7 +701,7 @@ class VidMateAgoraController {
     if (!container || this.liveIsHost || !this.liveCameraOn) return;
     if (this.localVideoTrack) {
       try {
-        this.localVideoTrack.play(container);
+        this.localVideoTrack.play(container, { mirror: this.facingMode === 'user', fit: 'cover' });
       } catch {
         // ignore
       }
@@ -605,6 +731,7 @@ class VidMateAgoraController {
   public async leaveAudioRoom(): Promise<void> {
     this.roomJoinSeq += 1;
     this.stopSpeakerTracking();
+    this.stopRoomNativeMicCapture();
 
     if (this.roomLocalAudioTrack) {
       try {
@@ -720,9 +847,23 @@ class VidMateAgoraController {
     }
 
     if (!tokenRes.ok) {
+      let permissionDenied = false;
+      let micError = tokenRes.error;
+      if (this.roomCanSpeak) {
+        const nativeMic = await this.startRoomNativeMicCapture();
+        if (mySeq !== this.roomJoinSeq) {
+          this.stopRoomNativeMicCapture();
+          return emit({ status: 'disconnected' });
+        }
+        permissionDenied = Boolean(nativeMic.permissionDenied);
+        if (!nativeMic.ok && nativeMic.error) {
+          micError = nativeMic.error;
+        }
+      }
       return emit({
         status: tokenRes.unconfigured ? 'unconfigured' : 'error',
-        errorMessage: tokenRes.error,
+        permissionDenied,
+        errorMessage: micError,
       });
     }
 
@@ -757,9 +898,11 @@ class VidMateAgoraController {
             if (this.activeSpeakersLastSeen.delete(mappedUid)) changed = true;
             continue;
           }
-          if (v.level >= 5) {
+          if (v.level >= 3) {
             if (!this.activeSpeakersLastSeen.has(mappedUid)) changed = true;
             this.activeSpeakersLastSeen.set(mappedUid, now);
+          } else if (v.level === 0) {
+            if (this.activeSpeakersLastSeen.delete(mappedUid)) changed = true;
           }
         }
         if (changed) {
@@ -782,6 +925,19 @@ class VidMateAgoraController {
         if (cur === 'DISCONNECTED') emit({ status: 'disconnected' });
       });
 
+      client.on('token-privilege-will-expire', async () => {
+        if (mySeq !== this.roomJoinSeq || this.roomClient !== client || !this.roomResourceId) return;
+        const renewed = await requestAgoraRtcToken({
+          channelName,
+          channelType: 'room',
+          resourceId: this.roomResourceId,
+          requestedRole: this.roomCanSpeak ? 'publisher' : 'subscriber',
+        });
+        if (renewed.ok && mySeq === this.roomJoinSeq && this.roomClient === client) {
+          await client.renewToken(renewed.token).catch(() => {});
+        }
+      });
+
       client.on('user-published', async (remoteUser, mediaType) => {
         if (mySeq !== this.roomJoinSeq || this.roomChannel !== channelName) return;
         if (mediaType === 'audio') {
@@ -790,6 +946,16 @@ class VidMateAgoraController {
       });
 
       client.on('user-unpublished', (remoteUser) => {
+        if (mySeq !== this.roomJoinSeq) return;
+        const key = String(remoteUser.uid);
+        this.roomRemoteAudioTracks.get(key)?.stop();
+        this.roomRemoteAudioTracks.delete(key);
+        this.activeSpeakersLastSeen.delete(Number(remoteUser.uid));
+        this.notifyActiveSpeakers();
+        emit({ status: 'connected', remoteCount: this.roomRemoteAudioTracks.size });
+      });
+
+      client.on('user-left', (remoteUser) => {
         if (mySeq !== this.roomJoinSeq) return;
         const key = String(remoteUser.uid);
         this.roomRemoteAudioTracks.get(key)?.stop();
@@ -816,7 +982,12 @@ class VidMateAgoraController {
       let permissionDenied = false;
       let micError: string | undefined;
 
-      if (tokenRes.role === 'publisher') {
+      // Re-check this.roomCanSpeak in case updateAudioRoomRole fired while join was awaiting
+      if (this.roomCanSpeak && tokenRes.role !== 'publisher') {
+        const upgrade = await this.updateAudioRoomRole(true);
+        permissionDenied = Boolean(upgrade.permissionDenied);
+        micError = upgrade.error;
+      } else if (this.roomCanSpeak && tokenRes.role === 'publisher') {
         const micPub = await this.publishRoomMicrophone(client, mySeq);
         permissionDenied = micPub.permissionDenied;
         micError = micPub.error;
@@ -824,7 +995,7 @@ class VidMateAgoraController {
 
       return emit({
         status: 'connected',
-        role: tokenRes.role,
+        role: this.roomCanSpeak ? 'publisher' : tokenRes.role,
         permissionDenied,
         errorMessage: micError,
       });
@@ -840,16 +1011,12 @@ class VidMateAgoraController {
     client: IAgoraRTCClient,
     expectedSeq: number
   ): Promise<{ ok: boolean; permissionDenied: boolean; error?: string }> {
-    const micPerm = await queryPermissionState('microphone');
-    if (micPerm === 'denied') {
-      return {
-        ok: false,
-        permissionDenied: true,
-        error: 'Microphone permission is blocked. Enable microphone access to speak.',
-      };
-    }
     try {
-      const track = await AgoraRTC.createMicrophoneAudioTrack();
+      const track = await AgoraRTC.createMicrophoneAudioTrack({
+        AEC: true,
+        ANS: true,
+        AGC: true,
+      });
       if (expectedSeq !== this.roomJoinSeq || this.roomClient !== client) {
         track.stop();
         track.close();
@@ -946,6 +1113,9 @@ class VidMateAgoraController {
     permissionDenied?: boolean;
     error?: string;
   }> {
+    if (this.roomMicMuted === muted && (muted || Boolean(this.roomLocalAudioTrack))) {
+      return { ok: true, muted };
+    }
     this.roomMicMuted = muted;
 
     if (muted && this.roomLocalAgoraUid !== null) {
@@ -956,6 +1126,14 @@ class VidMateAgoraController {
 
     if (this.roomLocalAudioTrack) {
       await this.roomLocalAudioTrack.setEnabled(!muted).catch(() => {});
+      this.emitRoomSnapshot({ micMuted: muted });
+      return { ok: true, muted };
+    }
+
+    if (this.roomNativeAudioStream) {
+      this.roomNativeAudioStream.getAudioTracks().forEach((t) => {
+        t.enabled = !muted;
+      });
       this.emitRoomSnapshot({ micMuted: muted });
       return { ok: true, muted };
     }
@@ -972,6 +1150,21 @@ class VidMateAgoraController {
         muted: !micPub.ok,
         permissionDenied: micPub.permissionDenied,
         error: micPub.error,
+      };
+    }
+
+    if (!muted && this.roomCanSpeak) {
+      const nativeMic = await this.startRoomNativeMicCapture();
+      this.emitRoomSnapshot({
+        micMuted: !nativeMic.ok,
+        permissionDenied: nativeMic.permissionDenied,
+        errorMessage: nativeMic.error,
+      });
+      return {
+        ok: nativeMic.ok,
+        muted: !nativeMic.ok,
+        permissionDenied: nativeMic.permissionDenied,
+        error: nativeMic.error,
       };
     }
 
@@ -1009,6 +1202,7 @@ class VidMateAgoraController {
   public async leaveVideoLive(): Promise<void> {
     this.liveJoinSeq += 1;
     this.stopNativeCameraPreview();
+    this.stopNativeMicCapture();
 
     if (this.localVideoTrack) {
       try {
@@ -1165,20 +1359,28 @@ class VidMateAgoraController {
 
     if (!tokenRes.ok) {
       if (params.canPublish) {
-        const preview = await this.startNativeCameraPreview();
+        const [preview, micPreview] = await Promise.all([
+          this.startNativeCameraPreview(),
+          this.startNativeMicCapture(),
+        ]);
         if (mySeq !== this.liveJoinSeq) {
           this.stopNativeCameraPreview();
+          this.stopNativeMicCapture();
           return emit({ status: 'disconnected' });
         }
         if (!preview.ok && preview.permissionDenied) {
           this.liveCameraOn = false;
         }
+        if (!micPreview.ok && micPreview.permissionDenied) {
+          this.liveMicEnabled = false;
+        }
         return emit({
           status: tokenRes.unconfigured ? 'unconfigured' : 'error',
           localPreviewActive: preview.ok,
           cameraOn: this.liveCameraOn,
-          permissionDenied: preview.permissionDenied,
-          errorMessage: preview.error || tokenRes.error,
+          micMuted: !this.liveMicEnabled,
+          permissionDenied: preview.permissionDenied || micPreview.permissionDenied,
+          errorMessage: preview.error || micPreview.error || tokenRes.error,
         });
       }
       return emit({
@@ -1213,6 +1415,19 @@ class VidMateAgoraController {
         if (cur === 'DISCONNECTED') emit({ status: 'disconnected' });
       });
 
+      client.on('token-privilege-will-expire', async () => {
+        if (mySeq !== this.liveJoinSeq || this.liveClient !== client || !this.liveResourceId) return;
+        const renewed = await requestAgoraRtcToken({
+          channelName,
+          channelType: 'live',
+          resourceId: this.liveResourceId,
+          requestedRole: this.canPublishLive ? 'publisher' : 'subscriber',
+        });
+        if (renewed.ok && mySeq === this.liveJoinSeq && this.liveClient === client) {
+          await client.renewToken(renewed.token).catch(() => {});
+        }
+      });
+
       client.on('user-published', async (remoteUser, mediaType) => {
         if (mySeq !== this.liveJoinSeq || this.liveChannel !== channelName) return;
         if (mediaType === 'audio' || mediaType === 'video') {
@@ -1231,6 +1446,16 @@ class VidMateAgoraController {
           this.liveRemoteAudioTracks.get(key)?.stop();
           this.liveRemoteAudioTracks.delete(key);
         }
+        emit({ status: 'connected', remoteCount: this.liveRemoteVideoTracks.size });
+      });
+
+      client.on('user-left', (remoteUser) => {
+        if (mySeq !== this.liveJoinSeq) return;
+        const key = String(remoteUser.uid);
+        this.liveRemoteVideoTracks.get(key)?.stop();
+        this.liveRemoteVideoTracks.delete(key);
+        this.liveRemoteAudioTracks.get(key)?.stop();
+        this.liveRemoteAudioTracks.delete(key);
         emit({ status: 'connected', remoteCount: this.liveRemoteVideoTracks.size });
       });
 
@@ -1293,69 +1518,52 @@ class VidMateAgoraController {
     qualityMode: 'HD' | 'Auto',
     expectedSeq: number
   ): Promise<{ permissionDenied: boolean; error?: string }> {
-    const [camPerm, micPerm] = await Promise.all([
-      queryPermissionState('camera'),
-      queryPermissionState('microphone'),
-    ]);
-
     let permissionDenied = false;
     let mediaError: string | undefined;
 
-    if (camPerm === 'denied' && micPerm === 'denied') {
-      this.liveCameraOn = false;
-      return {
-        permissionDenied: true,
-        error: 'Camera & microphone permissions are blocked. Allow access in browser settings and tap Retry Camera.',
-      };
-    }
-
-    if (camPerm !== 'denied' && micPerm !== 'denied') {
-      try {
-        const [audioTrack, videoTrack] = await AgoraRTC.createMicrophoneAndCameraTracks(
-          {},
-          {
-            encoderConfig: qualityMode === 'HD' ? '720p_1' : '480p_1',
-            facingMode: this.facingMode,
-          }
-        );
-        if (expectedSeq !== this.liveJoinSeq || this.liveClient !== client) {
-          audioTrack.stop();
-          audioTrack.close();
-          videoTrack.stop();
-          videoTrack.close();
-          return { permissionDenied: false };
+    try {
+      const [audioTrack, videoTrack] = await AgoraRTC.createMicrophoneAndCameraTracks(
+        { AEC: true, ANS: true, AGC: true },
+        {
+          encoderConfig: qualityMode === 'HD' ? '720p_1' : '480p_1',
+          facingMode: this.facingMode,
         }
-        this.localAudioTrack = audioTrack;
-        this.localVideoTrack = videoTrack;
-        const devId = videoTrack.getMediaStreamTrack?.()?.getSettings?.()?.deviceId;
-        if (devId) this.activeDeviceId = devId;
-
-        await audioTrack.setEnabled(this.liveMicEnabled).catch(() => {});
-        await videoTrack.setEnabled(this.liveCameraOn).catch(() => {});
-        const localTarget = this.getLocalVideoTargetContainer();
-        if (localTarget && this.liveCameraOn) {
-          videoTrack.play(localTarget);
-        }
-        await client.publish([audioTrack, videoTrack]);
+      );
+      if (expectedSeq !== this.liveJoinSeq || this.liveClient !== client) {
+        audioTrack.stop();
+        audioTrack.close();
+        videoTrack.stop();
+        videoTrack.close();
         return { permissionDenied: false };
-      } catch (err) {
-        if (isPermissionDeniedError(err)) {
-          this.liveCameraOn = false;
-          return {
-            permissionDenied: true,
-            error: 'Camera/microphone permission denied. Allow access in your browser and tap Retry Camera.',
-          };
-        }
       }
-    } else {
-      permissionDenied = true;
+      this.localAudioTrack = audioTrack;
+      this.localVideoTrack = videoTrack;
+      const devId = videoTrack.getMediaStreamTrack?.()?.getSettings?.()?.deviceId;
+      if (devId) this.activeDeviceId = devId;
+
+      await audioTrack.setEnabled(this.liveMicEnabled).catch(() => {});
+      await videoTrack.setEnabled(this.liveCameraOn).catch(() => {});
+      const localTarget = this.getLocalVideoTargetContainer();
+      if (localTarget && this.liveCameraOn) {
+        videoTrack.play(localTarget, { mirror: this.facingMode === 'user', fit: 'cover' });
+      }
+      await client.publish([audioTrack, videoTrack]);
+      return { permissionDenied: false };
+    } catch (err) {
+      if (isPermissionDeniedError(err)) {
+        permissionDenied = true;
+      }
     }
 
-    // Individual fallback when combined request failed or one permission was denied
+    // Individual fallback when combined request failed (e.g., mic-only or cam-only permission)
     const tracksToPublish: Array<IMicrophoneAudioTrack | ICameraVideoTrack> = [];
-    if (micPerm !== 'denied' && !this.localAudioTrack) {
+    if (!this.localAudioTrack) {
       try {
-        const audioTrack = await AgoraRTC.createMicrophoneAudioTrack();
+        const audioTrack = await AgoraRTC.createMicrophoneAudioTrack({
+          AEC: true,
+          ANS: true,
+          AGC: true,
+        });
         if (expectedSeq === this.liveJoinSeq) {
           this.localAudioTrack = audioTrack;
           await audioTrack.setEnabled(this.liveMicEnabled).catch(() => {});
@@ -1365,11 +1573,14 @@ class VidMateAgoraController {
           audioTrack.close();
         }
       } catch (aErr) {
-        if (isPermissionDeniedError(aErr)) permissionDenied = true;
+        if (isPermissionDeniedError(aErr)) {
+          permissionDenied = true;
+          this.liveMicEnabled = false;
+        }
       }
     }
 
-    if (camPerm !== 'denied' && !this.localVideoTrack) {
+    if (!this.localVideoTrack) {
       try {
         const videoTrack = await AgoraRTC.createCameraVideoTrack({
           encoderConfig: qualityMode === 'HD' ? '720p_1' : '480p_1',
@@ -1383,7 +1594,7 @@ class VidMateAgoraController {
           tracksToPublish.push(videoTrack);
           const localTarget = this.getLocalVideoTargetContainer();
           if (localTarget && this.liveCameraOn) {
-            videoTrack.play(localTarget);
+            videoTrack.play(localTarget, { mirror: this.facingMode === 'user', fit: 'cover' });
           }
         } else {
           videoTrack.stop();
@@ -1393,6 +1604,8 @@ class VidMateAgoraController {
         if (isPermissionDeniedError(vErr)) {
           permissionDenied = true;
           this.liveCameraOn = false;
+          mediaError =
+            'Camera permission denied. Allow camera access in browser settings and tap Retry Camera.';
         } else {
           const preview = await this.startNativeCameraPreview();
           if (!preview.ok) {
@@ -1402,10 +1615,6 @@ class VidMateAgoraController {
           }
         }
       }
-    } else if (camPerm === 'denied') {
-      this.liveCameraOn = false;
-      mediaError =
-        'Camera permission is blocked. Enable camera access in browser settings and tap Retry Camera.';
     }
 
     if (tracksToPublish.length > 0 && expectedSeq === this.liveJoinSeq) {
@@ -1441,25 +1650,27 @@ class VidMateAgoraController {
       this.emitLiveSnapshot({ micMuted: !enabled });
       return { ok: true, enabled };
     }
+    if (this.localNativeAudioStream) {
+      this.localNativeAudioStream.getAudioTracks().forEach((t) => {
+        t.enabled = enabled;
+      });
+      this.emitLiveSnapshot({ micMuted: !enabled });
+      return { ok: true, enabled };
+    }
     if (enabled && this.liveClient && this.canPublishLive) {
-      const micPerm = await queryPermissionState('microphone');
-      if (micPerm === 'denied') {
-        this.liveMicEnabled = false;
-        return {
-          ok: false,
-          enabled: false,
-          permissionDenied: true,
-          error: 'Microphone permission is blocked in browser settings.',
-        };
-      }
       try {
-        this.localAudioTrack = await AgoraRTC.createMicrophoneAudioTrack();
+        this.localAudioTrack = await AgoraRTC.createMicrophoneAudioTrack({
+          AEC: true,
+          ANS: true,
+          AGC: true,
+        });
         await this.liveClient.publish([this.localAudioTrack]);
         this.emitLiveSnapshot({ micMuted: false });
         return { ok: true, enabled: true };
       } catch (err) {
         const denied = isPermissionDeniedError(err);
         this.liveMicEnabled = false;
+        this.emitLiveSnapshot({ micMuted: true, permissionDenied: denied });
         return {
           ok: false,
           enabled: false,
@@ -1468,6 +1679,23 @@ class VidMateAgoraController {
         };
       }
     }
+    if (enabled && this.canPublishLive) {
+      const nativeMic = await this.startNativeMicCapture();
+      if (!nativeMic.ok) {
+        this.liveMicEnabled = false;
+      }
+      this.emitLiveSnapshot({
+        micMuted: !nativeMic.ok,
+        permissionDenied: nativeMic.permissionDenied,
+      });
+      return {
+        ok: nativeMic.ok,
+        enabled: nativeMic.ok,
+        permissionDenied: nativeMic.permissionDenied,
+        error: nativeMic.error,
+      };
+    }
+    this.emitLiveSnapshot({ micMuted: !enabled });
     return { ok: true, enabled };
   }
 
@@ -1480,44 +1708,79 @@ class VidMateAgoraController {
   }> {
     this.liveCameraOn = enabled;
 
-    if (this.localVideoTrack) {
-      try {
-        await this.localVideoTrack.setEnabled(enabled);
-        const localTarget = this.getLocalVideoTargetContainer();
-        if (enabled && localTarget) {
-          this.localVideoTrack.play(localTarget);
-        }
-        this.emitLiveSnapshot({ cameraOn: enabled, localPreviewActive: enabled });
-        return { ok: true, cameraOn: enabled, previewActive: enabled };
-      } catch (err) {
-        return {
-          ok: false,
-          cameraOn: enabled,
-          previewActive: false,
-          error: err instanceof Error ? err.message : 'Failed to toggle camera',
-        };
-      }
-    }
-
     if (!enabled) {
       this.stopNativeCameraPreview();
+      if (this.localVideoTrack) {
+        try {
+          await this.localVideoTrack.setMuted(true).catch(() => {});
+          await this.localVideoTrack.setEnabled(false);
+        } catch {
+          // If setEnabled(false) fails on stale track, tear it down cleanly so camera turns off
+          const stale = this.localVideoTrack;
+          this.localVideoTrack = null;
+          if (this.liveClient) {
+            await this.liveClient.unpublish([stale]).catch(() => {});
+          }
+          try {
+            stale.stop();
+            stale.close();
+          } catch {
+            // ignore
+          }
+        }
+      }
       this.emitLiveSnapshot({ cameraOn: false, localPreviewActive: false });
       return { ok: true, cameraOn: false, previewActive: false };
     }
 
-    if (this.canPublishLive) {
-      if (this.liveClient && this.liveChannel) {
-        const camPerm = await queryPermissionState('camera');
-        if (camPerm === 'denied') {
+    // Turning camera ON: reuse healthy localVideoTrack first, otherwise fall through and create a fresh one
+    if (this.localVideoTrack) {
+      try {
+        await this.localVideoTrack.setEnabled(true);
+        await this.localVideoTrack.setMuted(false).catch(() => {});
+        const localTarget = this.getLocalVideoTargetContainer();
+        if (localTarget) {
+          this.localVideoTrack.play(localTarget, { mirror: this.facingMode === 'user', fit: 'cover' });
+        }
+        this.emitLiveSnapshot({
+          cameraOn: true,
+          localPreviewActive: true,
+          permissionDenied: false,
+        });
+        return { ok: true, cameraOn: true, previewActive: true };
+      } catch (err) {
+        // Stale or revoked track — release and re-acquire below
+        const stale = this.localVideoTrack;
+        this.localVideoTrack = null;
+        if (this.liveClient) {
+          await this.liveClient.unpublish([stale]).catch(() => {});
+        }
+        try {
+          stale.stop();
+          stale.close();
+        } catch {
+          // ignore
+        }
+        if (isPermissionDeniedError(err)) {
           this.liveCameraOn = false;
+          this.emitLiveSnapshot({
+            cameraOn: false,
+            localPreviewActive: false,
+            permissionDenied: true,
+          });
           return {
             ok: false,
             cameraOn: false,
             previewActive: false,
             permissionDenied: true,
-            error: 'Camera permission is blocked. Allow camera access in browser settings and try again.',
+            error: 'Camera permission denied. Allow camera access in browser settings and tap Retry.',
           };
         }
+      }
+    }
+
+    if (this.canPublishLive) {
+      if (this.liveClient && this.liveChannel) {
         try {
           const track = await AgoraRTC.createCameraVideoTrack({
             encoderConfig: this.liveQualityMode === 'HD' ? '720p_1' : '480p_1',
@@ -1528,26 +1791,36 @@ class VidMateAgoraController {
           if (devId) this.activeDeviceId = devId;
           const localTarget = this.getLocalVideoTargetContainer();
           if (localTarget) {
-            track.play(localTarget);
+            track.play(localTarget, { mirror: this.facingMode === 'user', fit: 'cover' });
           }
           await this.liveClient.publish([track]).catch(() => {});
           if (!this.localAudioTrack) {
-            const micPerm = await queryPermissionState('microphone');
-            if (micPerm !== 'denied') {
-              try {
-                this.localAudioTrack = await AgoraRTC.createMicrophoneAudioTrack();
-                await this.localAudioTrack.setEnabled(this.liveMicEnabled).catch(() => {});
-                await this.liveClient.publish([this.localAudioTrack]).catch(() => {});
-              } catch {
-                // ignore mic if unavailable
-              }
+            try {
+              this.localAudioTrack = await AgoraRTC.createMicrophoneAudioTrack({
+                AEC: true,
+                ANS: true,
+                AGC: true,
+              });
+              await this.localAudioTrack.setEnabled(this.liveMicEnabled).catch(() => {});
+              await this.liveClient.publish([this.localAudioTrack]).catch(() => {});
+            } catch {
+              // ignore mic if unavailable
             }
           }
-          this.emitLiveSnapshot({ cameraOn: true, localPreviewActive: true, permissionDenied: false });
+          this.emitLiveSnapshot({
+            cameraOn: true,
+            localPreviewActive: true,
+            permissionDenied: false,
+          });
           return { ok: true, cameraOn: true, previewActive: true };
         } catch (err) {
           if (isPermissionDeniedError(err)) {
             this.liveCameraOn = false;
+            this.emitLiveSnapshot({
+              cameraOn: false,
+              localPreviewActive: false,
+              permissionDenied: true,
+            });
             return {
               ok: false,
               cameraOn: false,
@@ -1599,26 +1872,37 @@ class VidMateAgoraController {
           const rearRegex = /back|rear|environment|world|wide|ultra/i;
           const frontRegex = /front|user|face|selfie/i;
           const matcher = nextFacing === 'environment' ? rearRegex : frontRegex;
+          const currentIdx = cameras.findIndex((c) => c.deviceId === currentId);
+          const nextByCycle =
+            currentIdx >= 0 ? cameras[(currentIdx + 1) % cameras.length] : undefined;
           const target =
-            cameras.find((c) => c.deviceId !== currentId && matcher.test(c.label || '')) ||
+            cameras.find((c) => c.deviceId && c.deviceId !== currentId && matcher.test(c.label || '')) ||
+            (nextByCycle && nextByCycle.deviceId !== currentId ? nextByCycle : undefined) ||
             cameras.find((c) => c.deviceId && c.deviceId !== currentId);
           if (target) {
-            await this.localVideoTrack.setDevice(target.deviceId);
-            this.activeDeviceId = target.deviceId;
-            const localTarget = this.getLocalVideoTargetContainer();
-            if (this.liveCameraOn && localTarget) {
-              this.localVideoTrack.play(localTarget);
+            try {
+              await this.localVideoTrack.setDevice(target.deviceId);
+              this.activeDeviceId = target.deviceId;
+              const localTarget = this.getLocalVideoTargetContainer();
+              if (this.liveCameraOn && localTarget) {
+                this.localVideoTrack.play(localTarget, {
+                  mirror: nextFacing === 'user',
+                  fit: 'cover',
+                });
+              }
+              this.emitLiveSnapshot({ facingMode: nextFacing });
+              return {
+                ok: true,
+                facing: nextFacing,
+                switchedHardware: true,
+                message:
+                  nextFacing === 'environment'
+                    ? 'Switched to Rear camera'
+                    : 'Switched to Front camera',
+              };
+            } catch {
+              // Fall through to full track recreation below
             }
-            this.emitLiveSnapshot({ facingMode: nextFacing });
-            return {
-              ok: true,
-              facing: nextFacing,
-              switchedHardware: true,
-              message:
-                nextFacing === 'environment'
-                  ? 'Switched to Rear camera'
-                  : 'Switched to Front camera',
-            };
           }
         }
 
@@ -1643,7 +1927,7 @@ class VidMateAgoraController {
         if (!this.liveCameraOn) {
           await newTrack.setEnabled(false);
         } else if (localTarget) {
-          newTrack.play(localTarget);
+          newTrack.play(localTarget, { mirror: nextFacing === 'user', fit: 'cover' });
         }
         if (this.liveClient) {
           await this.liveClient.publish(newTrack);
@@ -1672,8 +1956,7 @@ class VidMateAgoraController {
 
     // Path 2: Native browser camera preview
     if (this.canPublishLive && this.liveCameraOn) {
-      const { deviceCount } = await this.pickCameraDeviceId(nextFacing);
-      const preview = await this.startNativeCameraPreview();
+      const preview = await this.startNativeCameraPreview(true);
       if (!preview.ok && preview.permissionDenied) {
         return {
           ok: false,
@@ -1686,13 +1969,15 @@ class VidMateAgoraController {
       return {
         ok: true,
         facing: nextFacing,
-        switchedHardware: preview.ok && deviceCount > 1,
+        switchedHardware: Boolean(preview.switchedHardware),
         message:
           nextFacing === 'environment'
-            ? deviceCount > 1
+            ? preview.switchedHardware
               ? 'Switched to Rear camera'
               : 'Rear camera mode selected (1 camera on this device)'
-            : 'Switched to Front camera',
+            : preview.switchedHardware
+            ? 'Switched to Front camera'
+            : 'Front camera mode selected',
       };
     }
 

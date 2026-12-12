@@ -357,7 +357,41 @@ export interface ServerGameRound {
 
 export function createApp(options: CreateAppOptions = {}) {
   const app = express();
+  app.disable('x-powered-by');
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '15mb' }));
+
+  // Baseline security headers (safe for Firebase Auth popups and local camera/mic permissions)
+  app.use((_req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(self), microphone=(self)');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+    next();
+  });
+
+  // Lightweight sliding-window rate limiter on mutating /api/* routes (240 req/min per IP)
+  const rateBuckets = new Map<string, { count: number; resetAt: number }>();
+  app.use('/api', (req: Request, res: Response, next: NextFunction) => {
+    if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') {
+      next();
+      return;
+    }
+    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    const now = Date.now();
+    const bucket = rateBuckets.get(ip);
+    if (!bucket || now >= bucket.resetAt) {
+      rateBuckets.set(ip, { count: 1, resetAt: now + 60_000 });
+      next();
+      return;
+    }
+    bucket.count += 1;
+    if (bucket.count > 240) {
+      res.status(429).json({ error: 'Too many requests, please wait a moment and try again.' });
+      return;
+    }
+    next();
+  });
 
   const verifyIdTokenFn =
     options.verifyFirebaseToken ||
@@ -804,14 +838,19 @@ export function createApp(options: CreateAppOptions = {}) {
 
   app.use((req: Request, res: Response, next: NextFunction) => {
     const origin = req.headers.origin;
-    if (
+    const isProd = process.env.NODE_ENV === 'production';
+    const isLocalOrigin = Boolean(
+      origin && (origin.startsWith('http://localhost') || origin.startsWith('http://127.0.0.1'))
+    );
+    const originAllowed = Boolean(
       origin &&
-      (allowedList.length === 0 ||
-        allowedList.includes(origin) ||
-        origin.includes('localhost') ||
-        origin.includes('127.0.0.1'))
-    ) {
+        (isLocalOrigin ||
+          allowedList.includes(origin) ||
+          (!isProd && allowedList.length === 0))
+    );
+    if (originAllowed && origin) {
       res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS');
       res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization');
     }
@@ -2652,9 +2691,19 @@ async function startServer() {
     });
   }
 
-  app.listen(port, '0.0.0.0', () => {
+  const httpServer = app.listen(port, '0.0.0.0', () => {
     console.log(`VidMate LIVE server running on http://0.0.0.0:${port}`);
   });
+
+  const shutdown = (signal: string) => {
+    console.log(`Received ${signal}, shutting down VidMate LIVE server cleanly...`);
+    httpServer.close(() => {
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(0), 5000).unref();
+  };
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {

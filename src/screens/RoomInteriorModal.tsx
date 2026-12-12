@@ -167,6 +167,8 @@ export const RoomInteriorView: React.FC<RoomInteriorProps> = ({
   const [speakingUids, setSpeakingUids] = useState<number[]>([]);
   const [requestedSeatPending, setRequestedSeatPending] = useState(false);
   const minimizingRef = useRef(false);
+  const lastLocalMicToggleAtRef = useRef(0);
+  const latestCanSpeakRef = useRef(false);
 
   // Modals & Controls
   const [showHostControl, setShowHostControl] = useState(false);
@@ -228,6 +230,9 @@ export const RoomInteriorView: React.FC<RoomInteriorProps> = ({
   const audioElRef = useRef<HTMLAudioElement | null>(null);
   const synthTimerRef = useRef<number | null>(null);
 
+  const isUserMatch = (id?: string) =>
+    Boolean(id && (id === user.id || (Boolean(user.uid) && id === user.uid)));
+
   const isAuthorized =
     isSelfHost ||
     currentUserRole === 'admin' ||
@@ -235,9 +240,10 @@ export const RoomInteriorView: React.FC<RoomInteriorProps> = ({
     currentUserRole === 'moderator';
 
   const isSeatedParticipant = seats.some(
-    (s) => s.occupantId === user.id && s.seatNumber > 1
+    (s) => isUserMatch(s.occupantId) && s.seatNumber > 1
   );
   const canSpeak = isAuthorized || currentUserRole === 'participant' || isSeatedParticipant;
+  latestCanSpeakRef.current = canSpeak;
 
   const notify = (msg: string) => {
     setToast(msg);
@@ -288,19 +294,53 @@ export const RoomInteriorView: React.FC<RoomInteriorProps> = ({
     setMessages(srv.messages);
     if (srv.ludoState) setLudoState(srv.ludoState);
 
-    const me = srv.members.find((m) => m.id === user.id || (Boolean(user.uid) && m.id === user.uid));
-    if (srv.hostId === user.id || (Boolean(user.uid) && srv.hostId === user.uid)) {
+    const me = srv.members.find((m) => isUserMatch(m.id));
+    if (isUserMatch(srv.hostId)) {
       setCurrentUserRole('host');
     } else if (me) {
       setCurrentUserRole(me.role);
     }
-    const mySeat = srv.seats.find((s) => s.occupantId === user.id || (Boolean(user.uid) && s.occupantId === user.uid));
+    const mySeat = srv.seats.find((s) => isUserMatch(s.occupantId));
     const serverMuted = me?.muted ?? mySeat?.muted;
-    if (typeof serverMuted === 'boolean') {
+    const recentlyToggledLocally = Date.now() - lastLocalMicToggleAtRef.current < 3000;
+    if (typeof serverMuted === 'boolean' && !recentlyToggledLocally && serverMuted !== myMicMuted) {
       setMyMicMuted(serverMuted);
       void agoraService.setRoomMicMuted(serverMuted);
     }
   };
+
+  // Keep device screen awake while inside an active Party Room
+  useEffect(() => {
+    let sentinel: { release?: () => Promise<void> } | null = null;
+    let disposed = false;
+
+    const acquireWakeLock = async () => {
+      try {
+        const nav = navigator as Navigator & {
+          wakeLock?: { request: (type: 'screen') => Promise<{ release: () => Promise<void> }> };
+        };
+        if (nav.wakeLock && document.visibilityState === 'visible' && !disposed) {
+          sentinel = await nav.wakeLock.request('screen');
+        }
+      } catch {
+        // Ignore unsupported browser or power-saver restrictions
+      }
+    };
+
+    void acquireWakeLock();
+    const onVisChange = () => {
+      if (document.visibilityState === 'visible') void acquireWakeLock();
+    };
+    document.addEventListener('visibilitychange', onVisChange);
+
+    return () => {
+      disposed = true;
+      document.removeEventListener('visibilitychange', onVisChange);
+      if (sentinel?.release) {
+        void sentinel.release().catch(() => {});
+      }
+    };
+  }, [room.id]);
 
   // Subscribe to real Agora volume-indicator & local mic amplitude for active speaker rings
   useEffect(() => {
@@ -312,8 +352,9 @@ export const RoomInteriorView: React.FC<RoomInteriorProps> = ({
     let active = true;
     minimizingRef.current = false;
     const init = async () => {
+      let srv: Awaited<ReturnType<typeof joinRoomApi>> = null;
       if (!isRestoredFromMinimize) {
-        const srv = await joinRoomApi(room.id);
+        srv = await joinRoomApi(room.id);
         if (active && srv) {
           applyServerSnapshot(srv);
         } else if (active) {
@@ -350,11 +391,22 @@ export const RoomInteriorView: React.FC<RoomInteriorProps> = ({
         }
       }
 
+      const initialCanSpeak =
+        latestCanSpeakRef.current ||
+        Boolean(srv?.hostId && isUserMatch(srv.hostId)) ||
+        Boolean(
+          srv?.members?.some(
+            (m) =>
+              isUserMatch(m.id) &&
+              (m.role === 'host' || m.role === 'co-host' || m.role === 'admin' || m.role === 'moderator' || m.role === 'participant')
+          )
+        );
+
       const snap = await agoraService.joinAudioRoom({
         roomId: room.id,
         roomCode: room.roomCode,
         userId: user.uid || user.id,
-        canSpeak,
+        canSpeak: initialCanSpeak,
         onStatusChange: (nextSnap) => {
           if (!active) return;
           setRtcSnapshot(nextSnap);
@@ -370,6 +422,9 @@ export const RoomInteriorView: React.FC<RoomInteriorProps> = ({
         setRtcSnapshot(snap);
         if (typeof snap.permissionDenied === 'boolean') {
           setMicPermDenied(snap.permissionDenied);
+        }
+        if (latestCanSpeakRef.current && snap.role !== 'publisher') {
+          void agoraService.updateAudioRoomRole(true);
         }
       }
     };
@@ -587,7 +642,7 @@ export const RoomInteriorView: React.FC<RoomInteriorProps> = ({
     await verifyRoomControl('leave_seat');
     setSeats((prev) =>
       prev.map((s) =>
-        s.occupantId === user.id && s.seatNumber > 1
+        isUserMatch(s.occupantId) && s.seatNumber > 1
           ? {
               ...s,
               occupantId: undefined,
@@ -605,6 +660,7 @@ export const RoomInteriorView: React.FC<RoomInteriorProps> = ({
   };
 
   const handleToggleOwnMic = async () => {
+    lastLocalMicToggleAtRef.current = Date.now();
     const next = !myMicMuted;
     const micRes = await agoraService.setRoomMicMuted(next);
     if (micRes.permissionDenied) {
@@ -832,7 +888,11 @@ export const RoomInteriorView: React.FC<RoomInteriorProps> = ({
 
   const isSeatSpeaking = (seat: RoomSeat) => {
     if (!seat.occupantId || seat.muted) return false;
-    return speakingUids.includes(toAgoraUid(seat.occupantId));
+    if (speakingUids.includes(toAgoraUid(seat.occupantId))) return true;
+    if (isUserMatch(seat.occupantId)) {
+      return speakingUids.includes(toAgoraUid(user.uid || user.id));
+    }
+    return false;
   };
 
   const topSeats = seats.slice(0, 3);
@@ -1083,17 +1143,23 @@ export const RoomInteriorView: React.FC<RoomInteriorProps> = ({
                     <CrownIcon className="w-10 h-6 mx-auto -mb-2 relative z-10" />
                   )}
                   {speaking && (
-                    <span
-                      aria-hidden="true"
-                      className="absolute -inset-1.5 rounded-full border-2 border-emerald-400 animate-ping opacity-75 pointer-events-none"
-                    />
+                    <>
+                      <span
+                        aria-hidden="true"
+                        className="absolute -inset-2 rounded-full bg-gradient-to-tr from-emerald-400/35 via-violet-500/35 to-emerald-400/35 blur-sm pointer-events-none"
+                      />
+                      <span
+                        aria-hidden="true"
+                        className="absolute -inset-1.5 rounded-full border-2 border-emerald-400 animate-ping opacity-80 pointer-events-none"
+                      />
+                    </>
                   )}
                   <div
                     className={`rounded-full p-[2.5px] transition-all duration-150 ${
                       speaking
                         ? isCenterHost
-                          ? 'w-16 h-16 bg-gradient-to-tr from-emerald-400 via-[#FFE07D] to-emerald-400 ring-2 ring-emerald-400 shadow-[0_0_26px_rgba(52,211,153,0.95)]'
-                          : 'w-12 h-12 bg-gradient-to-tr from-emerald-400 via-[#FFE07D] to-emerald-400 ring-2 ring-emerald-400 shadow-[0_0_18px_rgba(52,211,153,0.9)]'
+                          ? 'w-16 h-16 bg-gradient-to-tr from-emerald-400 via-violet-400 to-[#FFE07D] ring-2 ring-emerald-400 shadow-[0_0_28px_rgba(52,211,153,0.95)]'
+                          : 'w-12 h-12 bg-gradient-to-tr from-emerald-400 via-violet-400 to-[#FFE07D] ring-2 ring-emerald-400 shadow-[0_0_20px_rgba(52,211,153,0.9)]'
                         : isCenterHost
                         ? 'w-16 h-16 bg-gradient-to-tr from-[#E879F9] via-[#FFE07D] to-[#FF2436] shadow-[0_0_24px_rgba(232,121,249,0.75)]'
                         : 'w-12 h-12 bg-gradient-to-tr from-[#F5B82E] via-[#A855F7] to-[#FF3847]'
@@ -1117,14 +1183,25 @@ export const RoomInteriorView: React.FC<RoomInteriorProps> = ({
                     )}
                   </div>
 
+                  {speaking && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute -bottom-0.5 -left-0.5 px-1 h-3.5 rounded-full bg-black/85 border border-emerald-400/80 flex items-end gap-[1.5px] py-0.5"
+                    >
+                      <span className="w-[2px] h-2 bg-emerald-400 rounded-full vm-wave-bar-1" />
+                      <span className="w-[2px] h-2.5 bg-violet-400 rounded-full vm-wave-bar-2" />
+                      <span className="w-[2px] h-2 bg-emerald-400 rounded-full vm-wave-bar-3" />
+                    </span>
+                  )}
+
                   {seat.occupantId && (
                     <span
                       className={`absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full flex items-center justify-center border border-black ${
                         seat.muted
-                          ? 'bg-zinc-800 text-red-400'
+                          ? 'bg-[#E50914] text-white'
                           : speaking
-                          ? 'bg-emerald-500 text-black'
-                          : 'bg-[#E50914] text-white'
+                          ? 'bg-emerald-500 text-black shadow-[0_0_8px_rgba(52,211,153,0.95)]'
+                          : 'bg-gradient-to-tr from-emerald-500 to-violet-600 text-white'
                       }`}
                     >
                       {seat.muted ? (
@@ -1173,15 +1250,21 @@ export const RoomInteriorView: React.FC<RoomInteriorProps> = ({
               >
                 <div className="relative">
                   {speaking && (
-                    <span
-                      aria-hidden="true"
-                      className="absolute -inset-1 rounded-full border-2 border-emerald-400 animate-ping opacity-75 pointer-events-none"
-                    />
+                    <>
+                      <span
+                        aria-hidden="true"
+                        className="absolute -inset-1.5 rounded-full bg-gradient-to-tr from-emerald-400/35 via-violet-500/35 to-emerald-400/35 blur-sm pointer-events-none"
+                      />
+                      <span
+                        aria-hidden="true"
+                        className="absolute -inset-1 rounded-full border-2 border-emerald-400 animate-ping opacity-80 pointer-events-none"
+                      />
+                    </>
                   )}
                   <div
                     className={`w-11 h-11 rounded-full p-[2px] transition-all duration-150 ${
                       speaking
-                        ? 'bg-gradient-to-tr from-emerald-400 via-[#FFE07D] to-emerald-400 ring-2 ring-emerald-400 shadow-[0_0_16px_rgba(52,211,153,0.9)]'
+                        ? 'bg-gradient-to-tr from-emerald-400 via-violet-400 to-[#FFE07D] ring-2 ring-emerald-400 shadow-[0_0_18px_rgba(52,211,153,0.9)]'
                         : 'bg-gradient-to-tr from-[#F5B82E] via-[#FF3847] to-[#A855F7]'
                     }`}
                   >
@@ -1207,14 +1290,24 @@ export const RoomInteriorView: React.FC<RoomInteriorProps> = ({
                       {seat.occupantLevel}
                     </span>
                   )}
+                  {speaking && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute -bottom-0.5 -left-0.5 px-1 h-3.5 rounded-full bg-black/85 border border-emerald-400/80 flex items-end gap-[1.5px] py-0.5"
+                    >
+                      <span className="w-[2px] h-2 bg-emerald-400 rounded-full vm-wave-bar-1" />
+                      <span className="w-[2px] h-2.5 bg-violet-400 rounded-full vm-wave-bar-2" />
+                      <span className="w-[2px] h-2 bg-emerald-400 rounded-full vm-wave-bar-3" />
+                    </span>
+                  )}
                   {seat.occupantId && (
                     <span
                       className={`absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full flex items-center justify-center border border-black ${
                         seat.muted
-                          ? 'bg-zinc-900 text-red-400'
+                          ? 'bg-[#E50914] text-white'
                           : speaking
-                          ? 'bg-emerald-500 text-black'
-                          : 'bg-[#E50914] text-white'
+                          ? 'bg-emerald-500 text-black shadow-[0_0_8px_rgba(52,211,153,0.95)]'
+                          : 'bg-gradient-to-tr from-emerald-500 to-violet-600 text-white'
                       }`}
                     >
                       {seat.muted ? (
@@ -1246,15 +1339,21 @@ export const RoomInteriorView: React.FC<RoomInteriorProps> = ({
               >
                 <div className="relative">
                   {speaking && (
-                    <span
-                      aria-hidden="true"
-                      className="absolute -inset-1 rounded-full border-2 border-emerald-400 animate-ping opacity-75 pointer-events-none"
-                    />
+                    <>
+                      <span
+                        aria-hidden="true"
+                        className="absolute -inset-1.5 rounded-full bg-gradient-to-tr from-emerald-400/35 via-violet-500/35 to-emerald-400/35 blur-sm pointer-events-none"
+                      />
+                      <span
+                        aria-hidden="true"
+                        className="absolute -inset-1 rounded-full border-2 border-emerald-400 animate-ping opacity-80 pointer-events-none"
+                      />
+                    </>
                   )}
                   <div
                     className={`w-11 h-11 rounded-full flex items-center justify-center relative transition-all duration-150 ${
                       speaking
-                        ? 'bg-[#1b0526]/90 border-2 border-emerald-400 ring-2 ring-emerald-400 shadow-[0_0_16px_rgba(52,211,153,0.9)]'
+                        ? 'bg-[#1b0526]/90 border-2 border-emerald-400 ring-2 ring-emerald-400 shadow-[0_0_18px_rgba(52,211,153,0.9)]'
                         : seat.locked
                         ? 'bg-[#190524]/90 border-2 border-[#F5B82E]/75'
                         : 'bg-[#1b0526]/90 border-2 border-purple-400/75'
@@ -1273,14 +1372,24 @@ export const RoomInteriorView: React.FC<RoomInteriorProps> = ({
                       <Plus className="w-5 h-5 text-white" />
                     )}
                   </div>
+                  {speaking && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute -bottom-0.5 -left-0.5 px-1 h-3.5 rounded-full bg-black/85 border border-emerald-400/80 flex items-end gap-[1.5px] py-0.5"
+                    >
+                      <span className="w-[2px] h-2 bg-emerald-400 rounded-full vm-wave-bar-1" />
+                      <span className="w-[2px] h-2.5 bg-violet-400 rounded-full vm-wave-bar-2" />
+                      <span className="w-[2px] h-2 bg-emerald-400 rounded-full vm-wave-bar-3" />
+                    </span>
+                  )}
                   {seat.occupantId && (
                     <span
                       className={`absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full flex items-center justify-center border border-black ${
                         seat.muted
-                          ? 'bg-zinc-900 text-red-400'
+                          ? 'bg-[#E50914] text-white'
                           : speaking
-                          ? 'bg-emerald-500 text-black'
-                          : 'bg-[#E50914] text-white'
+                          ? 'bg-emerald-500 text-black shadow-[0_0_8px_rgba(52,211,153,0.95)]'
+                          : 'bg-gradient-to-tr from-emerald-500 to-violet-600 text-white'
                       }`}
                     >
                       {seat.muted ? (
@@ -1409,10 +1518,10 @@ export const RoomInteriorView: React.FC<RoomInteriorProps> = ({
               type="button"
               onClick={() => void handleToggleOwnMic()}
               aria-label="Toggle My Mic"
-              className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 ${
+              className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 border ${
                 myMicMuted
-                  ? 'bg-zinc-800 text-red-400 border border-red-500/50'
-                  : 'vm-gloss-red text-white'
+                  ? 'bg-[#E50914] text-white border-[#FF6B78]/70'
+                  : 'bg-gradient-to-tr from-emerald-500 to-violet-600 text-white border-emerald-300/60 shadow-[0_0_12px_rgba(52,211,153,0.45)]'
               }`}
             >
               {myMicMuted ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
@@ -1434,10 +1543,10 @@ export const RoomInteriorView: React.FC<RoomInteriorProps> = ({
               type="button"
               onClick={() => void handleToggleOwnMic()}
               aria-label="Toggle Host Mic"
-              className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 ${
+              className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 border ${
                 myMicMuted
-                  ? 'bg-zinc-800 text-red-400 border border-red-500/50'
-                  : 'vm-gloss-red text-white'
+                  ? 'bg-[#E50914] text-white border-[#FF6B78]/70'
+                  : 'bg-gradient-to-tr from-emerald-500 to-violet-600 text-white border-emerald-300/60 shadow-[0_0_12px_rgba(52,211,153,0.45)]'
               }`}
             >
               {myMicMuted ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}

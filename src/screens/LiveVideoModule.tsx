@@ -547,9 +547,17 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
         if (typeof snap.permissionDenied === 'boolean') {
           setCameraPermDenied(snap.permissionDenied);
         }
-        if ((isHost || isApprovedGuest) && typeof snap.cameraOn === 'boolean' && snap.permissionDenied) {
+        if (
+          (isHost || isApprovedGuest) &&
+          typeof snap.cameraOn === 'boolean' &&
+          (snap.permissionDenied || snap.errorMessage || snap.cameraOn)
+        ) {
           setCameraOn(snap.cameraOn);
           setGuestCamOn(snap.cameraOn);
+        }
+        if ((isHost || isApprovedGuest) && typeof snap.micMuted === 'boolean' && snap.permissionDenied) {
+          setMicOn(!snap.micMuted);
+          setGuestMicOn(!snap.micMuted);
         }
         if (typeof snap.speakerMuted === 'boolean') {
           setSpeakerMuted(snap.speakerMuted);
@@ -566,6 +574,30 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
       }
     };
   }, [stream.backendStreamId, stream.hostId, isHost, isApprovedGuest]);
+
+  // Prevent screen sleep while hosting or participating on live camera stage
+  useEffect(() => {
+    if (!(isHost || isApprovedGuest)) return;
+    let wakeLock: { release?: () => Promise<void> } | null = null;
+    let released = false;
+    const requestLock = async () => {
+      try {
+        const nav = navigator as Navigator & {
+          wakeLock?: { request: (type: 'screen') => Promise<{ release?: () => Promise<void> }> };
+        };
+        if (nav.wakeLock && !released) {
+          wakeLock = await nav.wakeLock.request('screen');
+        }
+      } catch {
+        // Wake Lock API optional
+      }
+    };
+    void requestLock();
+    return () => {
+      released = true;
+      void wakeLock?.release?.().catch(() => {});
+    };
+  }, [isHost, isApprovedGuest]);
 
   useEffect(() => {
     if (liveVideoContainerRef.current) {
@@ -721,7 +753,7 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
                 ? 'Camera permission denied in browser'
                 : 'Camera Off'}
             </span>
-            {cameraPermDenied && (isHost || isApprovedGuest) && (
+            {(isHost || isApprovedGuest) && (
               <button
                 type="button"
                 onClick={async () => {
@@ -741,7 +773,7 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
                 }}
                 className="px-4 py-1.5 rounded-full vm-gloss-red text-[11px] font-bold text-white"
               >
-                Allow Camera & Retry
+                {cameraPermDenied ? 'Allow Camera & Retry' : 'Turn Camera On'}
               </button>
             )}
           </div>
@@ -910,9 +942,20 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
             )}
           </div>
           {isHost && (
-            <span className="px-2 py-0.5 rounded-full bg-[#E50914] text-[9px] font-extrabold text-white">
-              {cameraOn ? `HOST · ${cameraFront ? 'Front' : 'Rear'}` : 'HOST · Cam Off'}
-            </span>
+            <button
+              type="button"
+              onClick={async () => {
+                const res = await agoraService.flipLiveCamera();
+                setCameraFront(res.facing === 'user');
+                notify(res.message);
+                await runServerLiveAction('flip_camera', { facing: res.facing });
+              }}
+              aria-label="Switch Front or Rear Camera"
+              className="px-2 py-0.5 rounded-full bg-[#E50914] text-[9px] font-extrabold text-white inline-flex items-center gap-1"
+            >
+              <RefreshCw className="w-2.5 h-2.5" />
+              <span>{cameraOn ? `HOST · ${cameraFront ? 'Front' : 'Rear'}` : 'HOST · Cam Off'}</span>
+            </button>
           )}
         </div>
       </header>

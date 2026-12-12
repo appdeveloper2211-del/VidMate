@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Search,
   Heart,
@@ -17,6 +17,10 @@ import {
   Upload,
   Film,
   Gamepad2,
+  Camera,
+  Mic,
+  MicOff,
+  RefreshCw,
 } from 'lucide-react';
 import { ScreenId, UserProfile, VideoPost } from '../types';
 import { DEFAULT_AVATAR_SVG } from '../data/mockData';
@@ -617,6 +621,18 @@ export const CreateVideoScreen: React.FC<CreateVideoProps> = ({
   const [uploading, setUploading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  // Real Camera + Real Mic + Real Camera Rotating state
+  const [cameraMode, setCameraMode] = useState(false);
+  const [cameraFacing, setCameraFacing] = useState<'user' | 'environment'>('user');
+  const [cameraMicOn, setCameraMicOn] = useState(true);
+  const [recording, setRecording] = useState(false);
+  const [recordSeconds, setRecordSeconds] = useState(0);
+  const cameraStreamRef = useRef<MediaStream | null>(null);
+  const cameraVideoRef = useRef<HTMLVideoElement | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const recordedChunksRef = useRef<Blob[]>([]);
+  const activeCameraDeviceRef = useRef<string | null>(null);
+
   const filterClasses = {
     'Royal Red': 'saturate-125 contrast-110 sepia-[0.15] hue-rotate-[-12deg]',
     Golden: 'saturate-130 brightness-105 sepia-[0.22]',
@@ -624,9 +640,218 @@ export const CreateVideoScreen: React.FC<CreateVideoProps> = ({
     Vivid: 'saturate-150 contrast-105',
   };
 
+  const stopCreateCamera = () => {
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      try {
+        mediaRecorderRef.current.stop();
+      } catch {
+        // ignore
+      }
+    }
+    mediaRecorderRef.current = null;
+    if (cameraStreamRef.current) {
+      cameraStreamRef.current.getTracks().forEach((t) => {
+        try {
+          t.stop();
+        } catch {
+          // ignore
+        }
+      });
+      cameraStreamRef.current = null;
+    }
+    if (cameraVideoRef.current) {
+      cameraVideoRef.current.srcObject = null;
+    }
+    setRecording(false);
+  };
+
+  useEffect(() => {
+    return () => stopCreateCamera();
+  }, []);
+
+  useEffect(() => {
+    if (!recording) {
+      setRecordSeconds(0);
+      return;
+    }
+    const timer = window.setInterval(() => {
+      setRecordSeconds((s) => s + 1);
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [recording]);
+
+  useEffect(() => {
+    if (cameraMode && cameraVideoRef.current && cameraStreamRef.current) {
+      cameraVideoRef.current.srcObject = cameraStreamRef.current;
+      void cameraVideoRef.current.play().catch(() => {});
+    }
+  }, [cameraMode, cameraFacing]);
+
+  const startCreateCamera = async (
+    targetFacing: 'user' | 'environment' = cameraFacing,
+    isFlip = false
+  ) => {
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setErrorMsg('Camera capture is unavailable in this browser.');
+      return;
+    }
+    setErrorMsg(null);
+    const prevId = activeCameraDeviceRef.current;
+    stopCreateCamera();
+
+    let pickedDeviceId: string | undefined;
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const cams = devices.filter((d) => d.kind === 'videoinput');
+      if (cams.length > 1) {
+        const matcher =
+          targetFacing === 'environment'
+            ? /back|rear|environment|world|wide|ultra/i
+            : /front|user|face|selfie/i;
+        const idx = cams.findIndex((d) => d.deviceId === prevId);
+        const nextCycle = idx >= 0 ? cams[(idx + 1) % cams.length] : undefined;
+        const match =
+          cams.find((d) => d.deviceId && d.deviceId !== prevId && matcher.test(d.label || '')) ||
+          (isFlip && nextCycle && nextCycle.deviceId !== prevId ? nextCycle : undefined) ||
+          (isFlip ? cams.find((d) => d.deviceId && d.deviceId !== prevId) : undefined);
+        pickedDeviceId = match?.deviceId;
+      }
+    } catch {
+      // ignore enumeration errors
+    }
+
+    const audioConstraint: MediaTrackConstraints = {
+      echoCancellation: true,
+      noiseSuppression: true,
+      autoGainControl: true,
+    };
+
+    const videoCandidates: MediaTrackConstraints[] = [];
+    if (pickedDeviceId) {
+      videoCandidates.push({ deviceId: { exact: pickedDeviceId }, width: { ideal: 1280 }, height: { ideal: 720 } });
+    }
+    videoCandidates.push({ facingMode: { exact: targetFacing }, width: { ideal: 1280 }, height: { ideal: 720 } });
+    videoCandidates.push({ facingMode: { ideal: targetFacing }, width: { ideal: 1280 }, height: { ideal: 720 } });
+
+    let stream: MediaStream | null = null;
+    let lastErr: unknown = null;
+    for (const videoConstraint of videoCandidates) {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: videoConstraint,
+          audio: audioConstraint,
+        });
+        break;
+      } catch (err) {
+        lastErr = err;
+        try {
+          // Video-only fallback if microphone denied separately
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: videoConstraint,
+            audio: false,
+          });
+          setCameraMicOn(false);
+          break;
+        } catch {
+          // continue trying next video constraint
+        }
+      }
+    }
+
+    if (!stream) {
+      const msg =
+        lastErr instanceof Error && /permission|notallowed/i.test(lastErr.message + lastErr.name)
+          ? 'Camera/microphone permission denied. Allow access in browser settings and retry.'
+          : 'Could not access hardware camera. Try choosing a video file instead.';
+      setErrorMsg(msg);
+      return;
+    }
+
+    stream.getAudioTracks().forEach((t) => {
+      t.enabled = cameraMicOn;
+    });
+    const activeVid = stream.getVideoTracks()[0];
+    const devId = activeVid?.getSettings?.()?.deviceId;
+    if (devId) activeCameraDeviceRef.current = devId;
+
+    cameraStreamRef.current = stream;
+    setVideoPreviewUrl('');
+    setVideoFile(null);
+    setCameraFacing(targetFacing);
+    setCameraMode(true);
+    if (cameraVideoRef.current) {
+      cameraVideoRef.current.srcObject = stream;
+      void cameraVideoRef.current.play().catch(() => {});
+    }
+  };
+
+  const handleToggleCreateMic = () => {
+    const next = !cameraMicOn;
+    setCameraMicOn(next);
+    cameraStreamRef.current?.getAudioTracks().forEach((t) => {
+      t.enabled = next;
+    });
+  };
+
+  const handleFlipCreateCamera = async () => {
+    if (recording) return;
+    const nextFacing: 'user' | 'environment' =
+      cameraFacing === 'user' ? 'environment' : 'user';
+    await startCreateCamera(nextFacing, true);
+  };
+
+  const handleToggleRecording = () => {
+    if (recording) {
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        mediaRecorderRef.current.stop();
+      }
+      setRecording(false);
+      return;
+    }
+    const stream = cameraStreamRef.current;
+    if (!stream || typeof MediaRecorder === 'undefined') {
+      setErrorMsg('Video recording is unavailable in this browser.');
+      return;
+    }
+    try {
+      recordedChunksRef.current = [];
+      const preferredMime = MediaRecorder.isTypeSupported('video/webm;codecs=vp8,opus')
+        ? 'video/webm;codecs=vp8,opus'
+        : MediaRecorder.isTypeSupported('video/webm')
+        ? 'video/webm'
+        : '';
+      const recorder = preferredMime
+        ? new MediaRecorder(stream, { mimeType: preferredMime })
+        : new MediaRecorder(stream);
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) {
+          recordedChunksRef.current.push(ev.data);
+        }
+      };
+      recorder.onstop = () => {
+        const mime = recorder.mimeType || 'video/webm';
+        const blob = new Blob(recordedChunksRef.current, { type: mime });
+        if (blob.size > 0) {
+          const file = new File([blob], `vidmate-${Date.now()}.webm`, { type: mime });
+          setVideoFile(file);
+          setVideoPreviewUrl(URL.createObjectURL(blob));
+          stopCreateCamera();
+          setCameraMode(false);
+        }
+      };
+      mediaRecorderRef.current = recorder;
+      recorder.start(250);
+      setRecording(true);
+    } catch {
+      setErrorMsg('Unable to start camera recording.');
+    }
+  };
+
   const handleVideoFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    stopCreateCamera();
+    setCameraMode(false);
     setErrorMsg(null);
     setVideoFile(file);
     setVideoPreviewUrl(URL.createObjectURL(file));
@@ -641,7 +866,7 @@ export const CreateVideoScreen: React.FC<CreateVideoProps> = ({
   const handlePublish = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!videoFile && !caption.trim()) {
-      setErrorMsg('Please select a video file or enter a caption before publishing.');
+      setErrorMsg('Please record or select a video, or enter a caption before publishing.');
       return;
     }
     setUploading(true);
@@ -671,8 +896,18 @@ export const CreateVideoScreen: React.FC<CreateVideoProps> = ({
 
   return (
     <div className="relative flex-1 flex flex-col bg-[#060204] overflow-hidden">
-      {/* Real Selected Video Preview or Clean Crimson Studio Backdrop */}
-      {videoPreviewUrl ? (
+      {/* Real Hardware Camera Preview, Recorded/Selected Video Preview, or Studio Backdrop */}
+      {cameraMode ? (
+        <video
+          ref={cameraVideoRef}
+          autoPlay
+          playsInline
+          muted
+          className={`absolute inset-0 w-full h-full object-cover ${
+            cameraFacing === 'user' ? 'scale-x-[-1]' : ''
+          } ${filterClasses[selectedFilter]}`}
+        />
+      ) : videoPreviewUrl ? (
         <video
           src={videoPreviewUrl}
           controls
@@ -697,45 +932,124 @@ export const CreateVideoScreen: React.FC<CreateVideoProps> = ({
       <header className="relative z-20 px-4 pt-3 pb-2 flex items-center justify-between">
         <button
           type="button"
-          onClick={() => onNavigate('home')}
+          onClick={() => {
+            stopCreateCamera();
+            onNavigate('home');
+          }}
           className="w-9 h-9 rounded-full bg-black/50 border border-white/20 flex items-center justify-center text-white"
         >
           <X className="w-4 h-4" />
         </button>
 
-        <span className="text-sm font-display font-bold text-white">Create Video</span>
+        <span className="text-sm font-display font-bold text-white">
+          {recording ? `REC 00:${String(recordSeconds).padStart(2, '0')}` : 'Create Video'}
+        </span>
 
         <button
           type="button"
-          onClick={() => onNavigate('live')}
+          onClick={() => {
+            stopCreateCamera();
+            onNavigate('live');
+          }}
           className="px-3 py-1 rounded-full vm-gloss-red text-[11px] font-bold text-white"
         >
           Go Live
         </button>
       </header>
 
-      {/* Center Picker When No Video Selected */}
-      {!videoPreviewUrl && (
+      {/* Camera Mode Quick Hardware Controls (Rotate Camera, Mic On/Off, Record) */}
+      {cameraMode && (
+        <div className="relative z-20 flex-1 flex flex-col items-end justify-between px-4 py-3 pointer-events-none">
+          <div className="flex flex-col items-center gap-2.5 pointer-events-auto">
+            <button
+              type="button"
+              onClick={() => void handleFlipCreateCamera()}
+              disabled={recording}
+              aria-label="Rotate Camera"
+              className="w-10 h-10 rounded-full bg-black/65 border border-white/30 flex flex-col items-center justify-center text-white disabled:opacity-40"
+            >
+              <RefreshCw className="w-4 h-4" />
+            </button>
+            <span className="text-[9px] font-bold text-white drop-shadow">
+              {cameraFacing === 'user' ? 'Front' : 'Rear'}
+            </span>
+
+            <button
+              type="button"
+              onClick={handleToggleCreateMic}
+              aria-label={cameraMicOn ? 'Mute Camera Mic' : 'Unmute Camera Mic'}
+              className={`w-10 h-10 rounded-full border flex items-center justify-center ${
+                cameraMicOn
+                  ? 'bg-gradient-to-tr from-emerald-500 to-violet-600 border-white/40 text-white'
+                  : 'bg-[#E50914] border-red-300 text-white'
+              }`}
+            >
+              {cameraMicOn ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4" />}
+            </button>
+            <span className="text-[9px] font-bold text-white drop-shadow">
+              {cameraMicOn ? 'Mic On' : 'Mic Off'}
+            </span>
+          </div>
+
+          <div className="self-center pointer-events-auto pb-2 flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => {
+                stopCreateCamera();
+                setCameraMode(false);
+              }}
+              className="px-3.5 py-2 rounded-full vm-gloss-dark-btn text-[11px] font-bold text-zinc-200"
+            >
+              Close Camera
+            </button>
+            <button
+              type="button"
+              onClick={handleToggleRecording}
+              className={`px-5 py-2.5 rounded-full text-xs font-extrabold text-white shadow-lg flex items-center gap-2 ${
+                recording ? 'bg-[#E50914] animate-pulse border border-white/60' : 'vm-gloss-red'
+              }`}
+            >
+              <span
+                className={`w-2.5 h-2.5 ${recording ? 'bg-white rounded-xs' : 'bg-white rounded-full'}`}
+              />
+              <span>{recording ? 'Stop Recording' : 'Start Recording'}</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Center Picker When No Video Selected & Camera Closed */}
+      {!videoPreviewUrl && !cameraMode && (
         <div className="relative z-20 flex-1 flex flex-col items-center justify-center px-6 text-center space-y-3">
           <div className="w-16 h-16 rounded-full vm-gloss-red flex items-center justify-center shadow-[0_0_24px_rgba(229,9,20,0.6)]">
             <VideoIcon className="w-8 h-8 text-white" />
           </div>
           <h2 className="text-base font-display font-bold text-white">
-            Select a Video to Upload
+            Record or Upload a Video
           </h2>
           <p className="text-xs text-zinc-400">
-            Choose an MP4 or WebM clip from your device to preview, add captions, and publish.
+            Open your real camera &amp; mic to record with front/rear flip, or upload an MP4/WebM clip.
           </p>
-          <label className="px-6 py-2.5 rounded-full vm-gloss-gold text-xs font-extrabold cursor-pointer inline-flex items-center gap-2">
-            <Upload className="w-4 h-4" />
-            <span>Choose Video File</span>
-            <input
-              type="file"
-              accept="video/*"
-              onChange={handleVideoFileChange}
-              className="hidden"
-            />
-          </label>
+          <div className="flex flex-wrap items-center justify-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => void startCreateCamera(cameraFacing, false)}
+              className="px-5 py-2.5 rounded-full vm-gloss-red text-xs font-extrabold text-white inline-flex items-center gap-2"
+            >
+              <Camera className="w-4 h-4" />
+              <span>Open Camera</span>
+            </button>
+            <label className="px-5 py-2.5 rounded-full vm-gloss-gold text-xs font-extrabold cursor-pointer inline-flex items-center gap-2">
+              <Upload className="w-4 h-4" />
+              <span>Choose Video File</span>
+              <input
+                type="file"
+                accept="video/*"
+                onChange={handleVideoFileChange}
+                className="hidden"
+              />
+            </label>
+          </div>
         </div>
       )}
 
@@ -760,16 +1074,26 @@ export const CreateVideoScreen: React.FC<CreateVideoProps> = ({
 
         <form onSubmit={handlePublish} className="vm-card rounded-2xl p-3.5 space-y-2.5">
           <div className="flex items-center justify-between gap-2">
-            <label className="px-3 py-1.5 rounded-full vm-gloss-dark-btn text-[10px] font-bold text-[#FFE07D] cursor-pointer inline-flex items-center gap-1">
-              <Upload className="w-3 h-3" />
-              <span>{videoFile ? 'Change Video' : 'Select Video'}</span>
-              <input
-                type="file"
-                accept="video/*"
-                onChange={handleVideoFileChange}
-                className="hidden"
-              />
-            </label>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => void startCreateCamera(cameraFacing, false)}
+                className="px-3 py-1.5 rounded-full vm-gloss-dark-btn text-[10px] font-bold text-white inline-flex items-center gap-1"
+              >
+                <Camera className="w-3 h-3 text-[#FF3847]" />
+                <span>{cameraMode ? 'Restart Cam' : 'Camera'}</span>
+              </button>
+              <label className="px-3 py-1.5 rounded-full vm-gloss-dark-btn text-[10px] font-bold text-[#FFE07D] cursor-pointer inline-flex items-center gap-1">
+                <Upload className="w-3 h-3" />
+                <span>{videoFile ? 'Change Video' : 'Select Video'}</span>
+                <input
+                  type="file"
+                  accept="video/*"
+                  onChange={handleVideoFileChange}
+                  className="hidden"
+                />
+              </label>
+            </div>
             <label className="px-3 py-1.5 rounded-full vm-gloss-dark-btn text-[10px] font-bold text-zinc-200 cursor-pointer">
               Cover Image
               <input

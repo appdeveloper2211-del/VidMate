@@ -182,3 +182,30 @@
 .animate-vm-glow {
   animation: vmPulseGlow 2.8s ease-in-out infinite;
 }
+
+@keyframes vmSoundWave {
+  0%, 100% {
+    transform: scaleY(0.35);
+    opacity: 0.75;
+  }
+  50% {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+}
+
+.vm-wave-bar-1 {
+  animation: vmSoundWave 0.55s ease-in-out infinite;
+  transform-origin: bottom;
+}
+
+.vm-wave-bar-2 {
+  animation: vmSoundWave 0.55s ease-in-out 0.16s infinite;
+  transform-origin: bottom;
+}
+
+.vm-wave-bar-3 {
+  animation: vmSoundWave 0.55s ease-in-out 0.32s infinite;
+  transform-origin: bottom;
+}
+

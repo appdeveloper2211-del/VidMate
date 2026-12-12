@@ -738,6 +738,41 @@ async function runTests() {
     assert.equal(sbHostSess.body.isTestSandbox, true);
     assert.equal(sbHostSess.body.userId, 'test_host_01');
 
+    // 15. Security Headers & Negative Input Validation Verification
+    const healthRes = await jsonFetch(baseUrl, '/api/health');
+    assert.equal(healthRes.status, 200);
+    assert.equal(healthRes.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(healthRes.headers.get('referrer-policy'), 'strict-origin-when-cross-origin');
+    assert.ok(healthRes.headers.get('permissions-policy')?.includes('camera=(self)'));
+
+    const negTopup = await jsonFetch(baseUrl, '/api/wallet/topup', {
+      method: 'POST',
+      token: tokenA,
+      body: { coins: -500 },
+    });
+    assert.equal(negTopup.status, 400, 'Negative wallet top-up rejected');
+
+    const badGameBetLow = await jsonFetch(baseUrl, '/api/games/play', {
+      method: 'POST',
+      token: tokenA,
+      body: { gameId: 'dice', bet: 5, choice: 'high' },
+    });
+    assert.equal(badGameBetLow.status, 400, 'Sub-minimum game bet rejected');
+
+    const badGameBetHigh = await jsonFetch(baseUrl, '/api/games/play', {
+      method: 'POST',
+      token: tokenA,
+      body: { gameId: 'dice', bet: 999999, choice: 'high' },
+    });
+    assert.equal(badGameBetHigh.status, 400, 'Over-limit game bet rejected');
+
+    const invalidGift = await jsonFetch(baseUrl, '/api/gifts/send', {
+      method: 'POST',
+      token: tokenA,
+      body: { giftId: 'nonexistent-gift', qty: 1 },
+    });
+    assert.equal(invalidGift.status, 404, 'Unknown gift ID rejected');
+
     console.log('ALL BACKEND & SECURITY INTEGRATION TESTS PASSED (100%).');
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
