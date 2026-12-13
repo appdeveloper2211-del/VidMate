@@ -19,6 +19,7 @@ import {
   Check,
   Volume2,
   VolumeX,
+  Flag,
 } from 'lucide-react';
 import { GiftItem, LiveStreamItem, ScreenId, UserProfile } from '../types';
 import { DEFAULT_AVATAR_SVG, STORE_GIFTS } from '../data/mockData';
@@ -45,6 +46,7 @@ import {
   sendBeaconLeaveLive,
   ServerLiveStream,
   ServerUserProfile,
+  submitReportApi,
   subscribeRealtimeEvents,
   SystemRole,
   toggleFollowApi,
@@ -63,6 +65,7 @@ import {
 interface LiveVideoModuleProps {
   user: UserProfile;
   coins: number;
+  giftsCatalog?: GiftItem[];
   externalActiveStream?: { stream: LiveStreamItem; isOwnBroadcast: boolean } | null;
   onClearExternalStream?: () => void;
   onClearMinimizedSession?: () => void;
@@ -102,6 +105,7 @@ function mapServerStream(s: ServerLiveStream): ExtendedLiveStream {
 export const LiveVideoScreen: React.FC<LiveVideoModuleProps> = ({
   user,
   coins,
+  giftsCatalog,
   externalActiveStream,
   onClearExternalStream,
   onClearMinimizedSession,
@@ -341,6 +345,7 @@ export const LiveVideoScreen: React.FC<LiveVideoModuleProps> = ({
         isOwnBroadcast={Boolean(ownStream && ownStream.id === activeStream.id)}
         user={user}
         coins={coins}
+        giftsCatalog={giftsCatalog}
         sessionRole={sessionRole}
         coHostGrants={coHostGrants}
         guestApproved={guestApproved}
@@ -409,9 +414,9 @@ export const LiveVideoScreen: React.FC<LiveVideoModuleProps> = ({
   );
 
   return (
-    <div className="relative flex-1 flex flex-col bg-[#060204] overflow-hidden">
+    <div className="relative flex-1 flex flex-col vm-bg-app overflow-hidden">
       {/* VIDEO LIVE ONLY HEADER — Go Live | Following | Popular + Refresh / Discover */}
-      <header className="px-4 pt-3 pb-2 flex items-center justify-between gap-2 border-b border-[#ff3a4a]/20">
+      <header className="px-4 pt-3 pb-2 flex items-center justify-between gap-2 border-b vm-divider">
         <button
           type="button"
           onClick={() => void handleStartBroadcast()}
@@ -430,12 +435,14 @@ export const LiveVideoScreen: React.FC<LiveVideoModuleProps> = ({
                 type="button"
                 onClick={() => setCategoryTab(tab)}
                 className={`relative pb-1 text-[13px] transition-colors ${
-                  active ? 'font-bold text-white' : 'font-semibold text-zinc-400 hover:text-white'
+                  active
+                    ? 'font-bold text-slate-900 dark:text-white'
+                    : 'font-semibold text-slate-500 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
                 {tab}
                 {active && (
-                  <span className="absolute left-1/2 -translate-x-1/2 -bottom-0.5 w-8 h-[2.5px] rounded-full bg-[#FF2436] shadow-[0_0_8px_#FF2436]" />
+                  <span className="absolute left-1/2 -translate-x-1/2 -bottom-0.5 w-8 h-[2.5px] rounded-full bg-[var(--vm-primary-bright)] shadow-[0_0_8px_var(--vm-primary-bright)]" />
                 )}
               </button>
             );
@@ -447,7 +454,7 @@ export const LiveVideoScreen: React.FC<LiveVideoModuleProps> = ({
             type="button"
             onClick={() => void loadStreams()}
             aria-label="Refresh Live Streams"
-            className="w-8 h-8 flex items-center justify-center text-zinc-300 hover:text-white"
+            className="w-8 h-8 flex items-center justify-center text-slate-600 dark:text-zinc-300 hover:text-slate-900 dark:hover:text-white"
           >
             <RefreshCw className="w-4 h-4" />
           </button>
@@ -455,7 +462,7 @@ export const LiveVideoScreen: React.FC<LiveVideoModuleProps> = ({
             type="button"
             onClick={() => onNavigate('discover')}
             aria-label="Search Live Creators"
-            className="w-8 h-8 flex items-center justify-center text-zinc-200 hover:text-white"
+            className="w-8 h-8 flex items-center justify-center text-slate-600 dark:text-zinc-200 hover:text-slate-900 dark:hover:text-white"
           >
             <Search className="w-4 h-4" />
           </button>
@@ -484,14 +491,16 @@ export const LiveVideoScreen: React.FC<LiveVideoModuleProps> = ({
         </div>
 
         {loading ? (
-          <div className="py-12 text-center text-xs text-zinc-400">
+          <div className="py-12 text-center text-xs text-slate-500 dark:text-zinc-400">
             Loading active broadcasts...
           </div>
         ) : visibleStreams.length === 0 ? (
           <div className="vm-card rounded-2xl p-6 text-center space-y-2.5">
             <Radio className="w-8 h-8 text-[#FF3847] mx-auto" />
-            <div className="text-sm font-bold text-white">No Live Video Broadcasts Yet</div>
-            <p className="text-[11px] text-zinc-400">
+            <div className="text-sm font-bold text-slate-900 dark:text-white">
+              No Live Video Broadcasts Yet
+            </div>
+            <p className="text-[11px] text-slate-600 dark:text-zinc-400">
               Only active hosts appear here. Tap Go Live to start broadcasting with real camera and audio.
             </p>
             <button
@@ -565,6 +574,7 @@ interface VideoLiveStageProps {
   isOwnBroadcast: boolean;
   user: UserProfile;
   coins: number;
+  giftsCatalog?: GiftItem[];
   sessionRole: SystemRole;
   coHostGrants: CoHostGrants;
   guestApproved: boolean;
@@ -586,6 +596,7 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
   isOwnBroadcast,
   user,
   coins,
+  giftsCatalog,
   sessionRole,
   coHostGrants,
   guestApproved,
@@ -651,9 +662,12 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
   const [registeredUsers, setRegisteredUsers] = useState<ServerUserProfile[]>([]);
 
   const [activeSheet, setActiveSheet] = useState<
-    null | 'hostTitle' | 'guests' | 'gifts' | 'hostProfile' | 'confirmEnd'
+    null | 'hostTitle' | 'guests' | 'gifts' | 'hostProfile' | 'confirmEnd' | 'report'
   >(null);
+  const [reportReason, setReportReason] = useState('Inappropriate live content');
+  const [reportBusy, setReportBusy] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const activeGifts = giftsCatalog && giftsCatalog.length > 0 ? giftsCatalog : STORE_GIFTS;
 
   const notify = (msg: string) => {
     setToast(msg);
@@ -1083,6 +1097,18 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
                 }`}
               >
                 {speakerMuted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
+              </button>
+            )}
+
+            {!isHost && (
+              <button
+                type="button"
+                onClick={() => setActiveSheet('report')}
+                aria-label="Report Live Stream"
+                title="Report Stream"
+                className="w-7 h-7 rounded-full bg-black/60 border border-white/20 flex items-center justify-center text-red-300 hover:border-red-400"
+              >
+                <Flag className="w-3.5 h-3.5" />
               </button>
             )}
 
@@ -1591,8 +1617,8 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="grid grid-cols-4 gap-2">
-              {STORE_GIFTS.map((g) => (
+            <div className="grid grid-cols-4 gap-2 max-h-56 overflow-y-auto no-scrollbar">
+              {activeGifts.map((g) => (
                 <button
                   key={g.id}
                   type="button"
@@ -1801,6 +1827,75 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
                   ))
               )}
             </div>
+          </div>
+        </div>
+      )}
+
+      {activeSheet === 'report' && !isHost && (
+        <div className="absolute inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-5">
+          <div className="w-full vm-card-gold rounded-3xl p-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <span className="text-sm font-bold text-white inline-flex items-center gap-1.5">
+                <Flag className="w-4 h-4 text-[#FF3847]" /> Report Live Stream
+              </span>
+              <button
+                type="button"
+                onClick={() => setActiveSheet(null)}
+                className="w-7 h-7 rounded-full bg-white/10 flex items-center justify-center text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="space-y-1.5">
+              {[
+                'Inappropriate live content',
+                'Harassment or abusive behavior',
+                'Spam or scam links',
+                'Underage or safety concern',
+              ].map((reason) => (
+                <button
+                  key={reason}
+                  type="button"
+                  onClick={() => setReportReason(reason)}
+                  className={`w-full text-left px-3 py-2 rounded-xl text-xs font-semibold border ${
+                    reportReason === reason
+                      ? 'vm-gloss-red text-white border-[#FF4657]'
+                      : 'bg-black/50 text-zinc-200 border-white/10'
+                  }`}
+                >
+                  {reason}
+                </button>
+              ))}
+            </div>
+            <textarea
+              rows={2}
+              value={reportReason}
+              onChange={(e) => setReportReason(e.target.value)}
+              placeholder="Describe the issue..."
+              className="w-full rounded-xl vm-input p-2.5 text-xs resize-none"
+            />
+            <button
+              type="button"
+              disabled={reportBusy || !reportReason.trim()}
+              onClick={async () => {
+                setReportBusy(true);
+                const res = await submitReportApi({
+                  targetType: 'live',
+                  targetId: stream.backendStreamId,
+                  reason: reportReason.trim(),
+                }).catch(() => ({ ok: false, error: 'Failed to submit report' }));
+                setReportBusy(false);
+                if (!res.ok) {
+                  notify(res.error || 'Could not submit report');
+                  return;
+                }
+                setActiveSheet(null);
+                notify('Report submitted to moderation team');
+              }}
+              className="w-full h-10 rounded-full vm-gloss-red text-xs font-extrabold text-white disabled:opacity-60"
+            >
+              {reportBusy ? 'Submitting...' : 'Submit Report'}
+            </button>
           </div>
         </div>
       )}

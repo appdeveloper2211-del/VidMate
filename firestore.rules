@@ -97,7 +97,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'uid', 'email', 'phone', 'gender', 'birthday', 'city',
           'fcmToken', 'privacyAllowMessages', 'privacyShowOnline',
-          'privacyPrivateAccount', 'updatedAt'
+          'privacyPrivateAccount', 'personalTheme', 'updatedAt'
         ])
         && isValidId(data.uid)
         && isValidTimestamp(data.updatedAt)
@@ -109,7 +109,8 @@ service cloud.firestore {
         && (!data.keys().hasAny(['fcmToken']) || (data.fcmToken is string && data.fcmToken.size() <= 512))
         && (!data.keys().hasAny(['privacyAllowMessages']) || data.privacyAllowMessages is bool)
         && (!data.keys().hasAny(['privacyShowOnline']) || data.privacyShowOnline is bool)
-        && (!data.keys().hasAny(['privacyPrivateAccount']) || data.privacyPrivateAccount is bool);
+        && (!data.keys().hasAny(['privacyPrivateAccount']) || data.privacyPrivateAccount is bool)
+        && (!data.keys().hasAny(['personalTheme']) || (data.personalTheme is string && data.personalTheme.size() <= 32));
     }
 
     function isValidFollowEdge(data) {
@@ -291,13 +292,46 @@ service cloud.firestore {
 
     function isValidReport(data) {
       return data.keys().hasAll(['reporterUid', 'targetType', 'targetId', 'reason', 'status', 'createdAt'])
-        && data.keys().hasOnly(['reporterUid', 'targetType', 'targetId', 'reason', 'status', 'createdAt'])
+        && data.keys().hasOnly([
+          'reporterUid', 'targetType', 'targetId', 'reason', 'status',
+          'resolutionNote', 'resolvedBy', 'resolvedAt', 'createdAt'
+        ])
         && isValidId(data.reporterUid)
         && data.targetType in ['room', 'live', 'user', 'video']
         && isValidId(data.targetId)
         && data.reason is string && data.reason.size() >= 3 && data.reason.size() <= 300
-        && data.status in ['open', 'reviewed']
+        && data.status in ['open', 'reviewed', 'dismissed']
+        && (!data.keys().hasAny(['resolutionNote']) || (data.resolutionNote is string && data.resolutionNote.size() <= 300))
+        && (!data.keys().hasAny(['resolvedBy']) || (data.resolvedBy is string && data.resolvedBy.size() <= 120))
+        && (!data.keys().hasAny(['resolvedAt']) || isValidTimestamp(data.resolvedAt))
         && isValidTimestamp(data.createdAt);
+    }
+
+    function isValidAppConfig(data) {
+      return data.keys().hasAll(['globalTheme', 'allowPersonalThemes', 'updatedAt'])
+        && data.keys().hasOnly([
+          'globalTheme', 'allowPersonalThemes', 'storeEnabled', 'giftsEnabled',
+          'gamesEnabled', 'liveEnabled', 'roomsEnabled', 'maintenanceMode', 'updatedAt'
+        ])
+        && data.globalTheme is string && data.globalTheme.size() >= 3 && data.globalTheme.size() <= 32
+        && data.allowPersonalThemes is bool
+        && (!data.keys().hasAny(['storeEnabled']) || data.storeEnabled is bool)
+        && (!data.keys().hasAny(['giftsEnabled']) || data.giftsEnabled is bool)
+        && (!data.keys().hasAny(['gamesEnabled']) || data.gamesEnabled is bool)
+        && (!data.keys().hasAny(['liveEnabled']) || data.liveEnabled is bool)
+        && (!data.keys().hasAny(['roomsEnabled']) || data.roomsEnabled is bool)
+        && (!data.keys().hasAny(['maintenanceMode']) || data.maintenanceMode is bool)
+        && isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidStoreItem(data) {
+      return data.keys().hasAll(['itemId', 'type', 'name', 'enabled'])
+        && data.keys().hasOnly(['itemId', 'type', 'name', 'coinPrice', 'enabled'])
+        && isValidId(data.itemId)
+        && data.type in ['coin_package', 'vip_package', 'frame', 'entry']
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 60
+        && data.enabled is bool
+        && (!data.keys().hasAny(['coinPrice']) || (data.coinPrice is int && data.coinPrice >= 0));
     }
 
     // =========================================================
@@ -377,7 +411,7 @@ service cloud.firestore {
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'email', 'phone', 'gender', 'birthday', 'city',
             'fcmToken', 'privacyAllowMessages', 'privacyShowOnline',
-            'privacyPrivateAccount', 'updatedAt'
+            'privacyPrivateAccount', 'personalTheme', 'updatedAt'
           ]);
       }
 
@@ -679,6 +713,18 @@ service cloud.firestore {
         && incoming().status == 'open'
         && incoming().createdAt == request.time;
       allow update: if isValidId(reportId) && isAdmin() && isValidReport(incoming());
+    }
+
+    match /appConfig/{docId} {
+      allow get: if isValidId(docId) && isSignedIn();
+      allow list: if false;
+      allow write: if isValidId(docId) && isAdmin() && isValidAppConfig(incoming());
+    }
+
+    match /storeItems/{itemId} {
+      allow get: if isValidId(itemId) && isSignedIn();
+      allow list: if isSignedIn() && resource.data.itemId is string;
+      allow write: if isValidId(itemId) && isAdmin() && isValidStoreItem(incoming());
     }
   }
 }

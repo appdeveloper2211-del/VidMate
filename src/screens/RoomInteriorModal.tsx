@@ -31,6 +31,7 @@ import {
   LogOut,
   Power,
   Hand,
+  Flag,
 } from 'lucide-react';
 import {
   GiftItem,
@@ -71,6 +72,7 @@ import {
   sendBeaconLeaveRoom,
   ServerRoom,
   ServerUserProfile,
+  submitReportApi,
   subscribeRealtimeEvents,
 } from '../services/permissionsApi';
 import { agoraService, RtcStatusSnapshot } from '../services/agoraService';
@@ -91,6 +93,7 @@ interface RoomInteriorProps {
   initialRole?: RoomRole;
   isRestoredFromMinimize?: boolean;
   coins: number;
+  giftsCatalog?: GiftItem[];
   onMinimize?: (room: RoomItem, role: RoomRole) => void;
   onExit: (reason?: 'left' | 'ended') => void;
   onRoomUpdated?: (room: RoomItem) => void;
@@ -128,6 +131,7 @@ export const RoomInteriorView: React.FC<RoomInteriorProps> = ({
   initialRole = 'viewer',
   isRestoredFromMinimize = false,
   coins,
+  giftsCatalog,
   onMinimize,
   onExit,
   onRoomUpdated,
@@ -188,6 +192,10 @@ export const RoomInteriorView: React.FC<RoomInteriorProps> = ({
   const [showMembersModal, setShowMembersModal] = useState(false);
   const [showLudoModal, setShowLudoModal] = useState(false);
   const [showEndConfirm, setShowEndConfirm] = useState(false);
+  const [showReportModal, setShowReportModal] = useState(false);
+  const [reportReason, setReportReason] = useState('Inappropriate voice or chat behavior');
+  const [reportBusy, setReportBusy] = useState(false);
+  const activeGifts = giftsCatalog && giftsCatalog.length > 0 ? giftsCatalog : STORE_GIFTS;
   const [ludoState, setLudoState] = useState<LudoGameState>(() =>
     makeDefaultLudo(room.hostName, room.hostId)
   );
@@ -1067,15 +1075,26 @@ export const RoomInteriorView: React.FC<RoomInteriorProps> = ({
               <span>End</span>
             </button>
           ) : (
-            <button
-              type="button"
-              onClick={() => void handleLeaveRoom()}
-              aria-label="Leave Room"
-              className="px-2.5 h-8 rounded-full bg-black/60 border border-white/20 flex items-center gap-1 text-[10px] font-bold text-zinc-200 hover:text-white"
-            >
-              <LogOut className="w-3.5 h-3.5 text-[#FF4657]" />
-              <span>Leave</span>
-            </button>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setShowReportModal(true)}
+                aria-label="Report Room"
+                title="Report Room"
+                className="w-8 h-8 rounded-full bg-black/60 border border-white/20 flex items-center justify-center text-red-300 hover:border-red-400"
+              >
+                <Flag className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleLeaveRoom()}
+                aria-label="Leave Room"
+                className="px-2.5 h-8 rounded-full bg-black/60 border border-white/20 flex items-center gap-1 text-[10px] font-bold text-zinc-200 hover:text-white"
+              >
+                <LogOut className="w-3.5 h-3.5 text-[#FF4657]" />
+                <span>Leave</span>
+              </button>
+            </div>
           )}
         </div>
       </header>
@@ -2346,8 +2365,8 @@ export const RoomInteriorView: React.FC<RoomInteriorProps> = ({
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="grid grid-cols-4 gap-2">
-              {STORE_GIFTS.slice(0, 4).map((g) => (
+            <div className="grid grid-cols-4 gap-2 max-h-56 overflow-y-auto no-scrollbar">
+              {activeGifts.map((g) => (
                 <button
                   key={g.id}
                   type="button"
@@ -2409,6 +2428,77 @@ export const RoomInteriorView: React.FC<RoomInteriorProps> = ({
                 End Room
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {showReportModal && !isSelfHost && (
+        <div className="absolute inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-5">
+          <div className="w-full vm-card-gold rounded-3xl p-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-display font-bold text-white flex items-center gap-1.5">
+                <Flag className="w-4 h-4 text-[#FF3847]" />
+                <span>Report Party Room</span>
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowReportModal(false)}
+                className="w-7 h-7 rounded-full bg-white/10 flex items-center justify-center text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="space-y-1.5">
+              {[
+                'Inappropriate voice or chat behavior',
+                'Harassment or bullying',
+                'Spam, scam, or prohibited promotion',
+                'Safety violation',
+              ].map((reason) => (
+                <button
+                  key={reason}
+                  type="button"
+                  onClick={() => setReportReason(reason)}
+                  className={`w-full text-left px-3 py-2 rounded-xl text-xs font-semibold border ${
+                    reportReason === reason
+                      ? 'vm-gloss-red text-white border-[#FF4657]'
+                      : 'bg-black/50 text-zinc-200 border-white/10'
+                  }`}
+                >
+                  {reason}
+                </button>
+              ))}
+            </div>
+            <textarea
+              rows={2}
+              value={reportReason}
+              onChange={(e) => setReportReason(e.target.value)}
+              placeholder="Details for moderation review..."
+              className="w-full rounded-xl vm-input p-2.5 text-xs resize-none"
+            />
+            <button
+              type="button"
+              disabled={reportBusy || !reportReason.trim()}
+              onClick={async () => {
+                setReportBusy(true);
+                const res = await submitReportApi({
+                  targetType: 'room',
+                  targetId: room.id,
+                  reason: reportReason.trim(),
+                }).catch(() => ({ ok: false, error: 'Failed to submit report' }));
+                setReportBusy(false);
+                void submitReportToFirestore('room', room.id, reportReason.trim()).catch(() => {});
+                if (!res.ok) {
+                  notify(res.error || 'Could not submit report');
+                  return;
+                }
+                setShowReportModal(false);
+                notify('Room report submitted');
+              }}
+              className="w-full h-10 rounded-full vm-gloss-red text-xs font-extrabold text-white disabled:opacity-60"
+            >
+              {reportBusy ? 'Submitting...' : 'Submit Report'}
+            </button>
           </div>
         </div>
       )}

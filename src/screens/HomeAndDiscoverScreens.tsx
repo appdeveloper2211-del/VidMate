@@ -21,6 +21,7 @@ import {
   Mic,
   MicOff,
   RefreshCw,
+  Flag,
 } from 'lucide-react';
 import { ScreenId, UserProfile, VideoPost } from '../types';
 import { DEFAULT_AVATAR_SVG } from '../data/mockData';
@@ -28,6 +29,7 @@ import { VerifiedBadge, CrownIcon } from '../components/VidMateBrand';
 import {
   searchRegisteredUsersApi,
   ServerUserProfile,
+  submitReportApi,
   toggleFollowApi,
 } from '../services/permissionsApi';
 import { auth } from '../services/firebaseClient';
@@ -60,6 +62,8 @@ export const HomeFeedScreen: React.FC<HomeFeedProps> = ({
     Record<string, Array<{ id: string; user: string; text: string; time: string }>>
   >({});
   const [shareToast, setShareToast] = useState<string | null>(null);
+  const [reportVideoOpen, setReportVideoOpen] = useState(false);
+  const [reportReason, setReportReason] = useState('');
 
   const filtered = videos.filter((v) =>
     activeTab === 'For You' ? true : v.category === activeTab
@@ -329,6 +333,22 @@ export const HomeFeedScreen: React.FC<HomeFeedProps> = ({
                 {video.sharesDisplay}
               </span>
             </button>
+
+            {!isOwnVideo && (
+              <button
+                type="button"
+                onClick={() => {
+                  setReportReason('');
+                  setReportVideoOpen(true);
+                }}
+                aria-label="Report video"
+                className="flex flex-col items-center gap-0.5"
+              >
+                <div className="w-9 h-9 rounded-full bg-black/45 flex items-center justify-center">
+                  <Flag className="w-4 h-4 text-white/90" />
+                </div>
+              </button>
+            )}
           </div>
 
           {/* Bottom-Left Creator Caption Overlay */}
@@ -418,6 +438,51 @@ export const HomeFeedScreen: React.FC<HomeFeedProps> = ({
           </div>
         </div>
       )}
+
+      {reportVideoOpen && video && (
+        <div className="absolute inset-0 z-40 bg-black/75 backdrop-blur-sm flex items-center justify-center p-5">
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!reportReason.trim()) {
+                showToast('Enter a reason to report');
+                return;
+              }
+              const res = await submitReportApi({
+                targetType: 'video',
+                targetId: video.id,
+                reason: reportReason.trim(),
+              });
+              setReportVideoOpen(false);
+              showToast(res.ok ? 'Video reported to Super Admin' : res.error || 'Report failed');
+            }}
+            className="w-full rounded-3xl vm-modal-sheet border p-4 space-y-3"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-display font-bold text-slate-900 dark:text-white">
+                Report Video
+              </h3>
+              <button
+                type="button"
+                onClick={() => setReportVideoOpen(false)}
+                className="w-7 h-7 rounded-full vm-gloss-dark-btn flex items-center justify-center"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <textarea
+              rows={3}
+              value={reportReason}
+              onChange={(e) => setReportReason(e.target.value)}
+              placeholder="Describe the issue..."
+              className="w-full rounded-xl vm-input p-2.5 text-xs resize-none"
+            />
+            <button type="submit" className="w-full h-10 rounded-full vm-gloss-red text-xs font-bold text-white">
+              Submit Report
+            </button>
+          </form>
+        </div>
+      )}
     </div>
   );
 };
@@ -454,12 +519,12 @@ export const DiscoverScreen: React.FC<{
   };
 
   return (
-    <div className="flex-1 flex flex-col bg-[#060204] overflow-hidden relative">
-      <header className="px-4 pt-3 pb-2 flex items-center gap-2.5 border-b border-[#ff3a4a]/20">
+    <div className="flex-1 flex flex-col vm-bg-app overflow-hidden relative">
+      <header className="px-4 pt-3 pb-2 flex items-center gap-2.5 border-b vm-divider">
         <button
           type="button"
           onClick={() => onNavigate('home')}
-          className="w-8 h-8 flex items-center justify-center text-zinc-300 hover:text-white"
+          className="w-8 h-8 flex items-center justify-center text-slate-600 dark:text-zinc-300 hover:text-slate-900 dark:hover:text-white"
         >
           <ArrowLeft className="w-5 h-5" />
         </button>
@@ -470,7 +535,7 @@ export const DiscoverScreen: React.FC<{
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search real creators by name, handle, or ID..."
-            className="w-full h-9 rounded-full vm-input pl-9 pr-3 text-xs text-white placeholder:text-zinc-500"
+            className="w-full h-9 rounded-full vm-input pl-9 pr-3 text-xs placeholder:text-slate-400 dark:placeholder:text-zinc-500"
           />
         </div>
       </header>
@@ -486,11 +551,11 @@ export const DiscoverScreen: React.FC<{
           <div className="flex items-center gap-3">
             <CrownIcon className="w-10 h-7 shrink-0" />
             <div>
-              <div className="flex items-center gap-1.5 text-xs font-bold text-[#FFE07D]">
+              <div className="flex items-center gap-1.5 text-xs font-bold text-amber-700 dark:text-[#FFE07D]">
                 <Flame className="w-3.5 h-3.5 text-[#FF3847]" />
                 <span>Live Video Showcase</span>
               </div>
-              <p className="text-[11px] text-zinc-300 mt-0.5">
+              <p className="text-[11px] text-slate-600 dark:text-zinc-300 mt-0.5">
                 Explore active live broadcasts right now
               </p>
             </div>
@@ -502,16 +567,16 @@ export const DiscoverScreen: React.FC<{
 
         <div>
           <div className="flex items-center justify-between mb-2.5">
-            <h2 className="text-sm font-display font-bold text-white">Registered Creators</h2>
-            <span className="text-[11px] text-[#F5B82E] font-medium font-mono-num">
+            <h2 className="text-sm font-display font-bold text-slate-900 dark:text-white">Registered Creators</h2>
+            <span className="text-[11px] text-amber-600 dark:text-[#F5B82E] font-medium font-mono-num">
               {creators.length} found
             </span>
           </div>
 
           {loading ? (
-            <div className="py-10 text-center text-xs text-zinc-400">Searching users...</div>
+            <div className="py-10 text-center text-xs text-slate-500 dark:text-zinc-400">Searching users...</div>
           ) : creators.length === 0 ? (
-            <div className="vm-card rounded-2xl p-6 text-center text-xs text-zinc-400">
+            <div className="vm-card rounded-2xl p-6 text-center text-xs text-slate-500 dark:text-zinc-400">
               No registered users matched your search.
             </div>
           ) : (
@@ -537,13 +602,13 @@ export const DiscoverScreen: React.FC<{
                     </button>
 
                     <div className="mt-2 flex items-center gap-1 max-w-full">
-                      <span className="text-xs font-bold text-white truncate">{c.name}</span>
+                      <span className="text-xs font-bold text-slate-900 dark:text-white truncate">{c.name}</span>
                       {c.verified && <VerifiedBadge className="w-3 h-3" />}
                     </div>
-                    <span className="text-[10px] text-zinc-400 truncate max-w-full">
+                    <span className="text-[10px] text-slate-500 dark:text-zinc-400 truncate max-w-full">
                       {c.handle}
                     </span>
-                    <span className="text-[10px] text-[#F5B82E] font-semibold mt-0.5 font-mono-num">
+                    <span className="text-[10px] text-amber-600 dark:text-[#F5B82E] font-semibold mt-0.5 font-mono-num">
                       {c.followersCount} Followers
                     </span>
 
@@ -551,7 +616,7 @@ export const DiscoverScreen: React.FC<{
                       <button
                         type="button"
                         onClick={() => onNavigate('profile')}
-                        className="mt-2.5 w-full py-1.5 rounded-full text-[11px] font-bold vm-gloss-dark-btn text-[#FFE07D]"
+                        className="mt-2.5 w-full py-1.5 rounded-full text-[11px] font-bold vm-gloss-dark-btn text-amber-600 dark:text-[#FFE07D]"
                       >
                         Your Profile
                       </button>
@@ -570,7 +635,7 @@ export const DiscoverScreen: React.FC<{
                         }}
                         className={`mt-2.5 w-full py-1.5 rounded-full text-[11px] font-bold transition-all ${
                           followed[c.id]
-                            ? 'vm-gloss-dark-btn text-zinc-200'
+                            ? 'vm-gloss-dark-btn'
                             : 'vm-gloss-red text-white'
                         }`}
                       >

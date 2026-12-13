@@ -16,7 +16,8 @@ import {
 } from 'firebase/firestore';
 import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
 import { auth, db, handleFirestoreError, OperationType, storage } from './firebaseClient';
-import { UserProfile, VideoPost } from '../types';
+import { AppThemeId, PublicAppSettings, UserProfile, VideoPost } from '../types';
+import { isThemeId } from '../theme/themes';
 
 export interface FirestoreUserPrivacy {
   privacyAllowMessages: boolean;
@@ -114,6 +115,7 @@ export async function fetchUserProfileFromFirestore(uid: string): Promise<{
   videosCount?: number;
   likesCount?: number;
   verified?: boolean;
+  personalTheme?: AppThemeId;
   nameUpdatedAt?: number;
   handleUpdatedAt?: number;
 } | null> {
@@ -151,6 +153,7 @@ export async function fetchUserProfileFromFirestore(uid: string): Promise<{
       videosCount: typeof pub.videosCount === 'number' ? pub.videosCount : undefined,
       likesCount: typeof pub.likesCount === 'number' ? pub.likesCount : undefined,
       verified: typeof pub.verified === 'boolean' ? pub.verified : undefined,
+      personalTheme: isThemeId(priv.personalTheme) ? priv.personalTheme : undefined,
       nameUpdatedAt: toMillis(pub.nameUpdatedAt),
       handleUpdatedAt: toMillis(pub.handleUpdatedAt),
     };
@@ -283,6 +286,69 @@ export async function saveFcmTokenToFirestore(token: string): Promise<void> {
     );
   } catch {
     // non-fatal push token save
+  }
+}
+
+export async function updatePersonalThemeInFirestore(theme: AppThemeId): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (!uid || !isThemeId(theme)) return;
+  try {
+    await setDoc(
+      doc(db, 'users', uid, 'private', 'settings'),
+      {
+        uid,
+        personalTheme: theme,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+  } catch {
+    // non-fatal theme preference mirror
+  }
+}
+
+export async function fetchAppConfigFromFirestore(): Promise<Partial<PublicAppSettings> | null> {
+  if (!auth.currentUser) return null;
+  try {
+    const snap = await getDoc(doc(db, 'appConfig', 'global'));
+    if (!snap.exists()) return null;
+    const data = snap.data();
+    return {
+      globalTheme: isThemeId(data.globalTheme) ? data.globalTheme : undefined,
+      allowPersonalThemes:
+        typeof data.allowPersonalThemes === 'boolean' ? data.allowPersonalThemes : undefined,
+      storeEnabled: typeof data.storeEnabled === 'boolean' ? data.storeEnabled : undefined,
+      giftsEnabled: typeof data.giftsEnabled === 'boolean' ? data.giftsEnabled : undefined,
+      gamesEnabled: typeof data.gamesEnabled === 'boolean' ? data.gamesEnabled : undefined,
+      liveEnabled: typeof data.liveEnabled === 'boolean' ? data.liveEnabled : undefined,
+      roomsEnabled: typeof data.roomsEnabled === 'boolean' ? data.roomsEnabled : undefined,
+      maintenanceMode: typeof data.maintenanceMode === 'boolean' ? data.maintenanceMode : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function saveAppConfigToFirestore(settings: PublicAppSettings): Promise<void> {
+  if (!auth.currentUser) return;
+  try {
+    await setDoc(
+      doc(db, 'appConfig', 'global'),
+      {
+        globalTheme: settings.globalTheme,
+        allowPersonalThemes: settings.allowPersonalThemes,
+        storeEnabled: settings.storeEnabled,
+        giftsEnabled: settings.giftsEnabled,
+        gamesEnabled: settings.gamesEnabled,
+        liveEnabled: settings.liveEnabled,
+        roomsEnabled: settings.roomsEnabled,
+        maintenanceMode: settings.maintenanceMode,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+  } catch {
+    // non-fatal mirror
   }
 }
 

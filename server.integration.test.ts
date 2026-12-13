@@ -9,13 +9,14 @@ import { createApp } from './server';
 async function jsonFetch(
   baseUrl: string,
   path: string,
-  options: { method?: string; token?: string; body?: unknown } = {}
+  options: { method?: string; token?: string; body?: unknown; headers?: Record<string, string> } = {}
 ) {
   const res = await fetch(`${baseUrl}${path}`, {
     method: options.method || 'GET',
     headers: {
       ...(options.body ? { 'Content-Type': 'application/json' } : {}),
       ...(options.token ? { Authorization: `Bearer ${options.token}` } : {}),
+      ...(options.headers || {}),
     },
     body: options.body ? JSON.stringify(options.body) : undefined,
   });
@@ -1113,6 +1114,342 @@ async function runTests() {
     } finally {
       if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
       else process.env.NODE_ENV = prevNodeEnv;
+    }
+
+    // 22. Super Admin Security, Sections A-J, 10-Theme Lock, Reports & Idempotency
+    const adminApp = createApp({
+      verifyFirebaseToken: async (idToken: string) => {
+        if (idToken === 'fb-owner-verified') {
+          return {
+            uid: 'owner-uid-001',
+            email: 'appdeveloper2211@gmail.com',
+            emailVerified: true,
+            name: 'VidMate Owner',
+          };
+        }
+        if (idToken === 'fb-owner-unverified') {
+          return {
+            uid: 'owner-unverified-001',
+            email: 'appdeveloper2211@gmail.com',
+            emailVerified: false,
+            name: 'Unverified Owner',
+          };
+        }
+        if (idToken === 'fb-regular-user') {
+          return {
+            uid: 'regular-uid-002',
+            email: 'creator@example.com',
+            emailVerified: true,
+            name: 'Creator User',
+          };
+        }
+        throw new Error('Invalid test Firebase ID token');
+      },
+    });
+    const adminServer = http.createServer(adminApp);
+    await new Promise<void>((resolve) => adminServer.listen(0, '127.0.0.1', resolve));
+    const adminBase = `http://127.0.0.1:${(adminServer.address() as AddressInfo).port}`;
+
+    try {
+      // Unauthenticated checks
+      const unauthStatus = await jsonFetch(adminBase, '/api/auth/admin-status');
+      assert.equal(unauthStatus.status, 401, 'Unauthenticated admin-status rejected');
+      const unauthDash = await jsonFetch(adminBase, '/api/admin/dashboard');
+      assert.equal(unauthDash.status, 401, 'Unauthenticated admin dashboard rejected');
+
+      // Sandbox session check
+      const sbSess = await jsonFetch(adminBase, '/api/auth/session', {
+        method: 'POST',
+        body: { sandboxTestId: 'test_host_01', role: 'HOST' },
+      });
+      assert.equal(sbSess.status, 200);
+      assert.equal(sbSess.body.isAdmin, false);
+      const sbDash = await jsonFetch(adminBase, '/api/admin/dashboard', { token: sbSess.body.token });
+      assert.equal(sbDash.status, 403, 'Sandbox account blocked from admin APIs');
+
+      // Regular verified Firebase user check
+      const regSess = await jsonFetch(adminBase, '/api/auth/session', {
+        method: 'POST',
+        body: { firebaseIdToken: 'fb-regular-user', role: 'VIEWER' },
+      });
+      assert.equal(regSess.status, 200);
+      assert.equal(regSess.body.isAdmin, false);
+      const regToken = regSess.body.token as string;
+      const regAdminStatus = await jsonFetch(adminBase, '/api/auth/admin-status', { token: regToken });
+      assert.equal(regAdminStatus.status, 200);
+      assert.equal(regAdminStatus.body.isAdmin, false);
+      const regDash = await jsonFetch(adminBase, '/api/admin/dashboard', { token: regToken });
+      assert.equal(regDash.status, 403, 'Non-owner Firebase user blocked from admin APIs');
+
+      // Unverified owner email check
+      const unverifiedOwnerSess = await jsonFetch(adminBase, '/api/auth/session', {
+        method: 'POST',
+        body: { firebaseIdToken: 'fb-owner-unverified', role: 'VIEWER' },
+      });
+      assert.equal(unverifiedOwnerSess.status, 200);
+      assert.equal(unverifiedOwnerSess.body.isAdmin, false, 'Unverified owner cannot access admin');
+      const unverifiedDash = await jsonFetch(adminBase, '/api/admin/dashboard', {
+        token: unverifiedOwnerSess.body.token,
+      });
+      assert.equal(unverifiedDash.status, 403, 'Unverified owner email blocked from admin APIs');
+
+      // Verified Super Admin Owner check
+      const ownerSess = await jsonFetch(adminBase, '/api/auth/session', {
+        method: 'POST',
+        body: { firebaseIdToken: 'fb-owner-verified', role: 'HOST' },
+      });
+      assert.equal(ownerSess.status, 200);
+      assert.equal(ownerSess.body.isAdmin, true);
+      const ownerToken = ownerSess.body.token as string;
+
+      const ownerAdminStatus = await jsonFetch(adminBase, '/api/auth/admin-status', { token: ownerToken });
+      assert.equal(ownerAdminStatus.status, 200);
+      assert.equal(ownerAdminStatus.body.isAdmin, true);
+      assert.equal(ownerAdminStatus.body.emailVerified, true);
+
+      // A. Dashboard & B. Users
+      const dash = await jsonFetch(adminBase, '/api/admin/dashboard', { token: ownerToken });
+      assert.equal(dash.status, 200);
+      assert.ok(dash.body.metrics.totalUsers >= 2);
+
+      const usersList = await jsonFetch(adminBase, '/api/admin/users?q=creator', { token: ownerToken });
+      assert.equal(usersList.status, 200);
+      assert.ok(usersList.body.users.some((u: any) => u.id === 'regular-uid-002'));
+
+      const editRegUser = await jsonFetch(adminBase, '/api/admin/users/regular-uid-002', {
+        method: 'PUT',
+        token: ownerToken,
+        body: { name: 'Creator Verified', verified: true, adminNotes: 'Checked by Super Admin' },
+      });
+      assert.equal(editRegUser.status, 200);
+      assert.equal(editRegUser.body.user.verified, true);
+
+      // Owner cannot self-ban
+      const selfBan = await jsonFetch(adminBase, '/api/admin/users/owner-uid-001/status', {
+        method: 'POST',
+        token: ownerToken,
+        body: { status: 'banned', reason: 'Self test' },
+      });
+      assert.equal(selfBan.status, 400, 'Primary Super Admin cannot ban self');
+
+      // C. Wallet Add/Deduct + Negative Guard + Idempotency-Key
+      const idempKey = 'adm-test-idemp-100';
+      const addCoins1 = await jsonFetch(adminBase, '/api/admin/wallet/adjust', {
+        method: 'POST',
+        token: ownerToken,
+        headers: { 'Idempotency-Key': idempKey },
+        body: { userId: 'regular-uid-002', mode: 'add', amount: 500, reason: 'Creator prize' },
+      });
+      assert.equal(addCoins1.status, 200);
+      assert.equal(addCoins1.body.coins, 500);
+
+      const addCoinsDup = await jsonFetch(adminBase, '/api/admin/wallet/adjust', {
+        method: 'POST',
+        token: ownerToken,
+        headers: { 'Idempotency-Key': idempKey },
+        body: { userId: 'regular-uid-002', mode: 'add', amount: 500, reason: 'Creator prize' },
+      });
+      assert.equal(addCoinsDup.status, 200);
+      assert.equal(addCoinsDup.body.coins, 500, 'Idempotency-Key prevents duplicate coin credit');
+
+      const overDeduct = await jsonFetch(adminBase, '/api/admin/wallet/adjust', {
+        method: 'POST',
+        token: ownerToken,
+        body: { userId: 'regular-uid-002', mode: 'deduct', amount: 900, reason: 'Over-deduct test' },
+      });
+      assert.equal(overDeduct.status, 400, 'Negative balance deduction rejected');
+
+      const validDeduct = await jsonFetch(adminBase, '/api/admin/wallet/adjust', {
+        method: 'POST',
+        token: ownerToken,
+        body: { userId: 'regular-uid-002', mode: 'deduct', amount: 150, reason: 'Fee test' },
+      });
+      assert.equal(validDeduct.status, 200);
+      assert.equal(validDeduct.body.coins, 350);
+
+      // D. VIP & Levels
+      const vipUpdate = await jsonFetch(adminBase, '/api/admin/users/regular-uid-002/vip-level', {
+        method: 'POST',
+        token: ownerToken,
+        body: { vipLevel: 6, level: 42, equippedFrame: 'golden-crown', entryEffect: 'Royal Phoenix' },
+      });
+      assert.equal(vipUpdate.status, 200);
+      assert.equal(vipUpdate.body.user.vipLevel, 6);
+      assert.equal(vipUpdate.body.user.level, 42);
+      assert.ok(vipUpdate.body.user.vipHistory.length >= 1);
+
+      // E. Gifts CRUD
+      const newGift = await jsonFetch(adminBase, '/api/admin/gifts', {
+        method: 'POST',
+        token: ownerToken,
+        body: { name: 'Royal Falcon', price: 888, art: 'crown', category: 'Gifts' },
+      });
+      assert.equal(newGift.status, 201);
+      const createdGiftId = newGift.body.gift.id as string;
+
+      const updGift = await jsonFetch(adminBase, `/api/admin/gifts/${createdGiftId}`, {
+        method: 'PUT',
+        token: ownerToken,
+        body: { price: 999 },
+      });
+      assert.equal(updGift.status, 200);
+      assert.equal(updGift.body.gift.price, 999);
+
+      const pubCatalog = await jsonFetch(adminBase, '/api/settings/public');
+      assert.equal(pubCatalog.status, 200);
+      assert.ok(pubCatalog.body.gifts.some((g: any) => g.id === createdGiftId && g.price === 999));
+
+      const delGift = await jsonFetch(adminBase, `/api/admin/gifts/${createdGiftId}`, {
+        method: 'DELETE',
+        token: ownerToken,
+      });
+      assert.equal(delGift.status, 200);
+
+      // F. Live & Party Room Force End
+      const regHostSess = await jsonFetch(adminBase, '/api/auth/session', {
+        method: 'POST',
+        body: { firebaseIdToken: 'fb-regular-user', role: 'HOST' },
+      });
+      assert.equal(regHostSess.status, 200);
+      assert.equal(regHostSess.body.isAdmin, false, 'Regular HOST user is still not admin');
+      const regHostToken = regHostSess.body.token as string;
+
+      const regLive = await jsonFetch(adminBase, '/api/live/streams', {
+        method: 'POST',
+        token: regHostToken,
+        body: { title: 'Admin Moderated Stream', category: 'Popular' },
+      });
+      assert.equal(regLive.status, 201);
+      const regLiveId = regLive.body.stream.id as string;
+
+      const forceEndLive = await jsonFetch(adminBase, `/api/admin/live/${regLiveId}/end`, {
+        method: 'POST',
+        token: ownerToken,
+      });
+      assert.equal(forceEndLive.status, 200);
+      assert.equal(forceEndLive.body.stream.isLive, false);
+
+      const regRoom = await jsonFetch(adminBase, '/api/rooms', {
+        method: 'POST',
+        token: regHostToken,
+        body: { title: 'Admin Moderated Room', roomType: 'Party Room', category: 'Party' },
+      });
+      assert.equal(regRoom.status, 201);
+      const regRoomId = regRoom.body.room.id as string;
+
+      const forceEndRoom = await jsonFetch(adminBase, `/api/admin/rooms/${regRoomId}/end`, {
+        method: 'POST',
+        token: ownerToken,
+      });
+      assert.equal(forceEndRoom.status, 200);
+      assert.equal(forceEndRoom.body.room.status, 'closed');
+
+      // G. Store Catalog CRUD
+      const newStoreItem = await jsonFetch(adminBase, '/api/admin/store', {
+        method: 'POST',
+        token: ownerToken,
+        body: { type: 'coin_package', name: 'Holiday Pack', coins: 2500, priceLabel: '$3.99' },
+      });
+      assert.equal(newStoreItem.status, 201);
+      const storeItemId = newStoreItem.body.item.id as string;
+
+      const delStoreItem = await jsonFetch(adminBase, `/api/admin/store/${storeItemId}`, {
+        method: 'DELETE',
+        token: ownerToken,
+      });
+      assert.equal(delStoreItem.status, 200);
+
+      // H. Notifications Broadcast
+      const broadcastRes = await jsonFetch(adminBase, '/api/admin/notifications/send', {
+        method: 'POST',
+        token: ownerToken,
+        body: { targetMode: 'all', title: 'Platform Notice', message: 'Welcome to upgraded VidMate LIVE!' },
+      });
+      assert.equal(broadcastRes.status, 201);
+      assert.ok(broadcastRes.body.broadcast.sentCount >= 2);
+
+      const regNotifs = await jsonFetch(adminBase, '/api/notifications', { token: regToken });
+      assert.equal(regNotifs.status, 200);
+      assert.ok(regNotifs.body.notifications.some((n: any) => n.actor === 'Platform Notice'));
+
+      // I. User Report Submission & Admin Resolution
+      const repCreate = await jsonFetch(adminBase, '/api/reports', {
+        method: 'POST',
+        token: regToken,
+        body: { targetType: 'room', targetId: regRoomId, reason: 'Inappropriate room title' },
+      });
+      assert.equal(repCreate.status, 201);
+      const repId = repCreate.body.report.id as string;
+
+      const repResolve = await jsonFetch(adminBase, `/api/admin/reports/${repId}/resolve`, {
+        method: 'POST',
+        token: ownerToken,
+        body: { status: 'reviewed', resolutionNote: 'Room closed by moderator' },
+      });
+      assert.equal(repResolve.status, 200);
+      assert.equal(repResolve.body.report.status, 'reviewed');
+
+      // J. Global Theme Settings & Personal Theme Lock + Account Hold/Ban Enforcement
+      const lockTheme = await jsonFetch(adminBase, '/api/admin/settings', {
+        method: 'PUT',
+        token: ownerToken,
+        body: { globalTheme: 'emerald-green', allowPersonalThemes: false },
+      });
+      assert.equal(lockTheme.status, 200);
+      assert.equal(lockTheme.body.settings.globalTheme, 'emerald-green');
+
+      const lockedUserTheme = await jsonFetch(adminBase, '/api/profile/theme', {
+        method: 'PUT',
+        token: regToken,
+        body: { theme: 'cyber-cyan' },
+      });
+      assert.equal(lockedUserTheme.status, 403, 'Locked personal themes reject user override');
+
+      await jsonFetch(adminBase, '/api/admin/settings', {
+        method: 'PUT',
+        token: ownerToken,
+        body: { allowPersonalThemes: true },
+      });
+      const unlockedUserTheme = await jsonFetch(adminBase, '/api/profile/theme', {
+        method: 'PUT',
+        token: regToken,
+        body: { theme: 'cyber-cyan' },
+      });
+      assert.equal(unlockedUserTheme.status, 200);
+      assert.equal(unlockedUserTheme.body.personalTheme, 'cyber-cyan');
+
+      // Wallet hold blocks spend/gifts, ban invalidates session
+      const holdUser = await jsonFetch(adminBase, '/api/admin/users/regular-uid-002/status', {
+        method: 'POST',
+        token: ownerToken,
+        body: { status: 'held', reason: 'Payment review' },
+      });
+      assert.equal(holdUser.status, 200);
+
+      const heldSpend = await jsonFetch(adminBase, '/api/wallet/spend', {
+        method: 'POST',
+        token: regToken,
+        body: { amount: 10, title: 'VIP frame' },
+      });
+      assert.equal(heldSpend.status, 403, 'Wallet hold blocks financial spends');
+
+      const banUser = await jsonFetch(adminBase, '/api/admin/users/regular-uid-002/status', {
+        method: 'POST',
+        token: ownerToken,
+        body: { status: 'banned', reason: 'Policy violation' },
+      });
+      assert.equal(banUser.status, 200);
+
+      const bannedRetry = await jsonFetch(adminBase, '/api/wallet', { token: regToken });
+      assert.equal(bannedRetry.status, 401, 'Banned user session invalidated immediately');
+
+      // Audit logs captured both denied & allowed events
+      const auditRes = await jsonFetch(adminBase, '/api/admin/audit', { token: ownerToken });
+      assert.equal(auditRes.status, 200);
+      assert.ok(auditRes.body.adminEntries.some((e: any) => e.allowed === false));
+      assert.ok(auditRes.body.adminEntries.some((e: any) => e.action === 'admin:settings_update'));
+    } finally {
+      await new Promise<void>((resolve) => adminServer.close(() => resolve()));
     }
 
     console.log('ALL BACKEND & SECURITY INTEGRATION TESTS PASSED (100%).');

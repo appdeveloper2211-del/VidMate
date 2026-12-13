@@ -42,6 +42,7 @@ import {
 interface RoomsModuleProps {
   user: UserProfile;
   coins: number;
+  giftsCatalog?: GiftItem[];
   externalActiveRoom?: { room: RoomItem; role: RoomRole } | null;
   onClearExternalRoom?: () => void;
   onClearMinimizedSession?: () => void;
@@ -127,6 +128,7 @@ function mapFirestoreRoomToItem(fs: FirestoreRoomRecord): RoomItem {
 export const RoomsModuleScreen: React.FC<RoomsModuleProps> = ({
   user,
   coins,
+  giftsCatalog,
   externalActiveRoom,
   onClearExternalRoom,
   onClearMinimizedSession,
@@ -384,6 +386,7 @@ export const RoomsModuleScreen: React.FC<RoomsModuleProps> = ({
         initialRole={activeRoomRole}
         isRestoredFromMinimize={restoredFromMinimize}
         coins={coins}
+        giftsCatalog={giftsCatalog}
         onMinimize={(updatedRoom, role) => {
           onMinimizeRoom?.(updatedRoom, role);
           setActiveRoom(null);
@@ -430,15 +433,15 @@ export const RoomsModuleScreen: React.FC<RoomsModuleProps> = ({
   });
 
   return (
-    <div className="relative flex-1 flex flex-col bg-[#060204] overflow-hidden">
+    <div className="relative flex-1 flex flex-col vm-bg-app overflow-hidden">
       {/* ROOMS ONLY HEADER */}
-      <header className="px-4 pt-3 pb-2 flex items-center justify-between gap-2 border-b border-purple-500/20">
+      <header className="px-4 pt-3 pb-2 flex items-center justify-between gap-2 border-b vm-divider">
         <div>
-          <h1 className="text-base font-display font-extrabold text-white tracking-tight">
+          <h1 className="text-base font-display font-extrabold text-slate-900 dark:text-white tracking-tight">
             Party Rooms
           </h1>
-          <p className="text-[10px] text-purple-300">
-            Audio, Party, Music, Chat & Gaming Rooms
+          <p className="text-[10px] text-purple-700 dark:text-purple-300">
+            Audio, Party, Music, Chat &amp; Gaming Rooms
           </p>
         </div>
 
@@ -448,7 +451,7 @@ export const RoomsModuleScreen: React.FC<RoomsModuleProps> = ({
             onClick={() => onNavigate('games')}
             aria-label="Open Games"
             title="Play Coin Games"
-            className="w-8 h-8 rounded-full vm-gloss-dark-btn border-[#F5B82E]/50 flex items-center justify-center text-[#FFE07D] hover:brightness-125"
+            className="w-8 h-8 rounded-full vm-gloss-dark-btn border-[#F5B82E]/50 flex items-center justify-center text-amber-600 dark:text-[#FFE07D] hover:brightness-110"
           >
             <Gamepad2 className="w-4 h-4" />
           </button>
@@ -456,14 +459,14 @@ export const RoomsModuleScreen: React.FC<RoomsModuleProps> = ({
             type="button"
             onClick={() => void loadRooms()}
             aria-label="Refresh Rooms"
-            className="w-8 h-8 rounded-full vm-gloss-dark-btn flex items-center justify-center text-zinc-300"
+            className="w-8 h-8 rounded-full vm-gloss-dark-btn flex items-center justify-center text-slate-700 dark:text-zinc-300"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loadingRooms ? 'animate-spin' : ''}`} />
           </button>
           <button
             type="button"
             onClick={() => setShowJoinById(true)}
-            className="px-2.5 py-1.5 rounded-full vm-gloss-dark-btn text-[10px] font-bold text-[#FFE07D] inline-flex items-center gap-1"
+            className="px-2.5 py-1.5 rounded-full vm-gloss-dark-btn text-[10px] font-bold text-amber-700 dark:text-[#FFE07D] inline-flex items-center gap-1"
           >
             <DoorOpen className="w-3 h-3" />
             <span>Join ID</span>
@@ -488,7 +491,7 @@ export const RoomsModuleScreen: React.FC<RoomsModuleProps> = ({
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Search room name, Room ID, or host..."
-            className="w-full h-9 rounded-full vm-input pl-9 pr-3 text-xs text-white placeholder:text-zinc-500"
+            className="w-full h-9 rounded-full vm-input pl-9 pr-3 text-xs placeholder:text-slate-400 dark:placeholder:text-zinc-500"
           />
         </div>
 
@@ -501,7 +504,7 @@ export const RoomsModuleScreen: React.FC<RoomsModuleProps> = ({
               className={`px-3 py-1 rounded-full text-[11px] font-bold whitespace-nowrap transition-all ${
                 activeFilter === f
                   ? 'vm-gloss-red text-white'
-                  : 'vm-gloss-dark-btn text-zinc-300 hover:text-white'
+                  : 'vm-gloss-dark-btn text-slate-700 dark:text-zinc-300 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
               {f}
@@ -514,7 +517,7 @@ export const RoomsModuleScreen: React.FC<RoomsModuleProps> = ({
       <div className="flex-1 overflow-y-auto px-4 pb-4 space-y-2.5 no-scrollbar">
         {visibleRooms.length === 0 ? (
           <div className="vm-card rounded-2xl p-6 text-center space-y-3">
-            <p className="text-xs text-zinc-300 font-semibold">
+            <p className="text-xs text-slate-600 dark:text-zinc-300 font-semibold">
               {loadingRooms
                 ? 'Loading active Party Rooms...'
                 : 'No active Party Rooms right now.'}
@@ -536,7 +539,7 @@ export const RoomsModuleScreen: React.FC<RoomsModuleProps> = ({
               key={room.id}
               type="button"
               onClick={() => void handleOpenRoom(room)}
-              className="w-full vm-card rounded-2xl p-3 flex items-center gap-3 text-left hover:brightness-110 transition-all"
+              className="w-full vm-card rounded-2xl p-3 flex items-center gap-3 text-left hover:brightness-105 transition-all"
             >
               {/* Default Room Thumbnail = Host Profile Picture */}
               <div className="relative w-14 h-14 rounded-2xl overflow-hidden border border-[#F5B82E]/50 shrink-0 bg-[#14041a]">
@@ -553,7 +556,7 @@ export const RoomsModuleScreen: React.FC<RoomsModuleProps> = ({
 
               <div className="flex-1 min-w-0">
                 <div className="flex items-center gap-1.5">
-                  <span className="text-[13px] font-bold text-white truncate">
+                  <span className="text-[13px] font-bold text-slate-900 dark:text-white truncate">
                     {room.title}
                   </span>
                   {room.hostLevel > 0 && (
@@ -564,7 +567,7 @@ export const RoomsModuleScreen: React.FC<RoomsModuleProps> = ({
                 </div>
 
                 {/* Host Info + Room ID */}
-                <div className="mt-1 flex items-center gap-2 text-[10px] text-zinc-300">
+                <div className="mt-1 flex items-center gap-2 text-[10px] text-slate-600 dark:text-zinc-300">
                   <span className="inline-flex items-center gap-1 truncate">
                     <img
                       src={room.hostAvatar || DEFAULT_AVATAR_SVG}
@@ -575,18 +578,20 @@ export const RoomsModuleScreen: React.FC<RoomsModuleProps> = ({
                     <span>{room.hostName}</span>
                     {room.hostLevel > 0 && <VerifiedBadge className="w-2.5 h-2.5" />}
                   </span>
-                  <span className="text-zinc-600">·</span>
-                  <span className="font-mono-num text-zinc-400">ID: {room.roomCode}</span>
+                  <span className="text-slate-400 dark:text-zinc-600">·</span>
+                  <span className="font-mono-num text-slate-500 dark:text-zinc-400">
+                    ID: {room.roomCode}
+                  </span>
                 </div>
 
                 {/* Room Type, Privacy & Real Participant Count */}
                 <div className="mt-1 flex items-center gap-2 text-[10px]">
-                  <span className="px-2 py-0.2 rounded-full bg-white/10 text-purple-200 font-semibold">
+                  <span className="px-2 py-0.2 rounded-full bg-purple-100 dark:bg-white/10 text-purple-800 dark:text-purple-200 font-semibold">
                     {room.roomType}
                   </span>
-                  <span className="inline-flex items-center gap-0.5 text-zinc-300">
+                  <span className="inline-flex items-center gap-0.5 text-slate-600 dark:text-zinc-300">
                     {room.privacy === 'Public' ? (
-                      <Globe className="w-2.5 h-2.5 text-emerald-400" />
+                      <Globe className="w-2.5 h-2.5 text-emerald-500 dark:text-emerald-400" />
                     ) : (
                       <Lock className="w-2.5 h-2.5 text-[#F5B82E]" />
                     )}
@@ -594,7 +599,7 @@ export const RoomsModuleScreen: React.FC<RoomsModuleProps> = ({
                   </span>
                   <span className="inline-flex items-center gap-1 text-[#FF4657] font-bold font-mono-num ml-auto">
                     <Flame className="w-3 h-3 fill-[#FF4657]" />
-                    <Users className="w-3 h-3 text-zinc-300" />
+                    <Users className="w-3 h-3 text-slate-500 dark:text-zinc-300" />
                     {room.members}
                   </span>
                 </div>
@@ -617,38 +622,42 @@ export const RoomsModuleScreen: React.FC<RoomsModuleProps> = ({
 
       {/* CREATE ROOM MODAL */}
       {showCreateModal && (
-        <div className="absolute inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+        <div className="absolute inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
           <form
             onSubmit={handleCreateRoom}
             className="w-full vm-card-gold rounded-3xl p-4 space-y-3 max-h-[88vh] overflow-y-auto no-scrollbar"
           >
             <div className="flex items-center justify-between">
-              <h2 className="text-sm font-display font-bold text-[#FFE07D]">
+              <h2 className="text-sm font-display font-bold text-amber-700 dark:text-[#FFE07D]">
                 Create Party Room
               </h2>
               <button
                 type="button"
                 onClick={() => setShowCreateModal(false)}
-                className="w-7 h-7 rounded-full bg-white/10 flex items-center justify-center text-white"
+                className="w-7 h-7 rounded-full bg-slate-200 dark:bg-white/10 flex items-center justify-center text-slate-900 dark:text-white"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
             <div>
-              <label className="text-[10px] text-zinc-400 block mb-1">Room Name</label>
+              <label className="text-[10px] text-slate-600 dark:text-zinc-400 block mb-1">
+                Room Name
+              </label>
               <input
                 type="text"
                 required
                 value={newRoomTitle}
                 onChange={(e) => setNewRoomTitle(e.target.value)}
                 placeholder="Enter room name..."
-                className="w-full h-9 rounded-xl vm-input px-3 text-xs text-white"
+                className="w-full h-9 rounded-xl vm-input px-3 text-xs"
               />
             </div>
 
             <div>
-              <label className="text-[10px] text-zinc-400 block mb-1">Room Category</label>
+              <label className="text-[10px] text-slate-600 dark:text-zinc-400 block mb-1">
+                Room Category
+              </label>
               <div className="grid grid-cols-3 gap-1.5">
                 {(
                   [
@@ -667,7 +676,7 @@ export const RoomsModuleScreen: React.FC<RoomsModuleProps> = ({
                     className={`py-1.5 rounded-xl text-[10px] font-bold ${
                       newRoomType === cat
                         ? 'vm-gloss-red text-white'
-                        : 'vm-gloss-dark-btn text-zinc-300'
+                        : 'vm-gloss-dark-btn text-slate-700 dark:text-zinc-300'
                     }`}
                   >
                     {cat}
@@ -677,7 +686,9 @@ export const RoomsModuleScreen: React.FC<RoomsModuleProps> = ({
             </div>
 
             <div>
-              <label className="text-[10px] text-zinc-400 block mb-1">Privacy</label>
+              <label className="text-[10px] text-slate-600 dark:text-zinc-400 block mb-1">
+                Privacy
+              </label>
               <div className="grid grid-cols-3 gap-1.5">
                 {(['Public', 'Private', 'Friends Only'] as const).map((p) => (
                   <button
@@ -687,7 +698,7 @@ export const RoomsModuleScreen: React.FC<RoomsModuleProps> = ({
                     className={`py-1.5 rounded-xl text-[10px] font-bold ${
                       newRoomPrivacy === p
                         ? 'vm-gloss-gold'
-                        : 'vm-gloss-dark-btn text-zinc-300'
+                        : 'vm-gloss-dark-btn text-slate-700 dark:text-zinc-300'
                     }`}
                   >
                     {p}
@@ -697,7 +708,7 @@ export const RoomsModuleScreen: React.FC<RoomsModuleProps> = ({
             </div>
 
             <div>
-              <label className="text-[10px] text-zinc-400 block mb-1">
+              <label className="text-[10px] text-slate-600 dark:text-zinc-400 block mb-1">
                 Room Interior Theme
               </label>
               <div className="grid grid-cols-5 gap-1">
@@ -709,7 +720,7 @@ export const RoomsModuleScreen: React.FC<RoomsModuleProps> = ({
                     className={`py-1.5 rounded-xl text-[9px] font-bold ${
                       newRoomBg === bg.id
                         ? 'vm-gloss-red text-white'
-                        : 'vm-gloss-dark-btn text-zinc-300'
+                        : 'vm-gloss-dark-btn text-slate-700 dark:text-zinc-300'
                     }`}
                   >
                     {bg.id}
@@ -719,13 +730,15 @@ export const RoomsModuleScreen: React.FC<RoomsModuleProps> = ({
             </div>
 
             <div>
-              <label className="text-[10px] text-zinc-400 block mb-1">Topic</label>
+              <label className="text-[10px] text-slate-600 dark:text-zinc-400 block mb-1">
+                Topic
+              </label>
               <input
                 type="text"
                 value={newRoomTopic}
                 onChange={(e) => setNewRoomTopic(e.target.value)}
                 placeholder="Open voice chat, music, Ludo..."
-                className="w-full h-9 rounded-xl vm-input px-3 text-xs text-white"
+                className="w-full h-9 rounded-xl vm-input px-3 text-xs"
               />
             </div>
 
@@ -741,24 +754,24 @@ export const RoomsModuleScreen: React.FC<RoomsModuleProps> = ({
 
       {/* JOIN BY ROOM ID MODAL */}
       {showJoinById && (
-        <div className="absolute inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-5">
+        <div className="absolute inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-5">
           <form
             onSubmit={handleJoinByCode}
             className="w-full vm-card rounded-3xl p-4 space-y-3"
           >
             <div className="flex items-center justify-between">
-              <h2 className="text-sm font-display font-bold text-white">
+              <h2 className="text-sm font-display font-bold text-slate-900 dark:text-white">
                 Join Room by ID
               </h2>
               <button
                 type="button"
                 onClick={() => setShowJoinById(false)}
-                className="w-7 h-7 rounded-full bg-white/10 flex items-center justify-center text-white"
+                className="w-7 h-7 rounded-full bg-slate-200 dark:bg-white/10 flex items-center justify-center text-slate-900 dark:text-white"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <p className="text-[11px] text-zinc-400">
+            <p className="text-[11px] text-slate-600 dark:text-zinc-400">
               Enter the 6-digit Room ID shared by the Room Host.
             </p>
             <input
@@ -767,7 +780,7 @@ export const RoomsModuleScreen: React.FC<RoomsModuleProps> = ({
               value={joinCode}
               onChange={(e) => setJoinCode(e.target.value)}
               placeholder="Enter 6-digit Room ID..."
-              className="w-full h-10 rounded-xl vm-input px-3.5 text-xs text-white font-mono-num"
+              className="w-full h-10 rounded-xl vm-input px-3.5 text-xs font-mono-num"
             />
             <button
               type="submit"

@@ -42,4 +42,10 @@ assert.ok(rulesText.includes('match /usernames/{handleKey}'));
 assert.ok(rulesText.includes('match /conversations/{threadId}'));
 assert.ok(rulesText.includes('isOwner(existing().senderUid)'));
 
+// 10. Super Admin owner check, appConfig, storeItems & personalTheme rules
+assert.ok(rulesText.includes("request.auth.token.email == 'appdeveloper2211@gmail.com'"));
+assert.ok(rulesText.includes('match /appConfig/{docId}'));
+assert.ok(rulesText.includes('match /storeItems/{itemId}'));
+assert.ok(rulesText.includes("'personalTheme'"));
+
 console.log('firestore.rules.test.ts: All Dirty Dozen & VidMate LIVE invariants verified.');

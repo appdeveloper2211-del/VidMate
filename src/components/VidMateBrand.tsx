@@ -599,13 +599,15 @@ export const BottomNav: React.FC<BottomNavProps> = ({
   return (
     <nav
       aria-label="Primary Navigation"
-      className="shrink-0 h-16 px-2 bg-gradient-to-t from-black via-[#120306] to-[#1a0509]/95 border-t border-[#ff3a4a]/35 flex items-center justify-around relative z-30"
+      className="shrink-0 h-16 px-2 vm-nav-bar border-t flex items-center justify-around relative z-30 transition-colors"
     >
       <button
         type="button"
         onClick={() => onNavigate('home')}
         className={`flex flex-col items-center justify-center min-w-[46px] min-h-[44px] transition-colors ${
-          isHome ? 'text-[#FF2E40]' : 'text-zinc-300 hover:text-white'
+          isHome
+            ? 'text-[var(--vm-primary-bright)]'
+            : 'text-slate-600 dark:text-zinc-300 hover:text-slate-900 dark:hover:text-white'
         }`}
       >
         <Home className="w-5 h-5" strokeWidth={isHome ? 2.4 : 1.8} />
@@ -616,7 +618,9 @@ export const BottomNav: React.FC<BottomNavProps> = ({
         type="button"
         onClick={() => onNavigate('live')}
         className={`flex flex-col items-center justify-center min-w-[46px] min-h-[44px] transition-colors ${
-          isLive ? 'text-[#FF2E40]' : 'text-zinc-300 hover:text-white'
+          isLive
+            ? 'text-[var(--vm-primary-bright)]'
+            : 'text-slate-600 dark:text-zinc-300 hover:text-slate-900 dark:hover:text-white'
         }`}
       >
         <Radio className="w-5 h-5" strokeWidth={isLive ? 2.4 : 1.8} />
@@ -627,19 +631,21 @@ export const BottomNav: React.FC<BottomNavProps> = ({
         type="button"
         onClick={() => onNavigate('rooms')}
         className={`flex flex-col items-center justify-center min-w-[46px] min-h-[44px] transition-colors ${
-          isRooms ? 'text-[#A855F7]' : 'text-zinc-300 hover:text-white'
+          isRooms
+            ? 'text-purple-600 dark:text-[#A855F7]'
+            : 'text-slate-600 dark:text-zinc-300 hover:text-slate-900 dark:hover:text-white'
         }`}
       >
         <Users className="w-5 h-5" strokeWidth={isRooms ? 2.4 : 1.8} />
         <span className="text-[10px] font-semibold mt-0.5 whitespace-nowrap">Rooms</span>
       </button>
 
-      {/* Center Glossy Royal Red + Button (Preserved) */}
+      {/* Center Glossy Action + Button */}
       <button
         type="button"
         onClick={() => onNavigate('create')}
         aria-label="Create Video"
-        className="-mt-4 w-11 h-11 rounded-full vm-gloss-red flex items-center justify-center border-2 border-white/60 shadow-[0_0_22px_rgba(229,9,20,0.8)] transition-transform hover:scale-105 active:scale-95 shrink-0"
+        className="-mt-4 w-11 h-11 rounded-full vm-gloss-red flex items-center justify-center border-2 border-white/60 shadow-[0_0_22px_rgba(229,9,20,0.6)] transition-transform hover:scale-105 active:scale-95 shrink-0"
       >
         <Plus className="w-5 h-5 text-white" strokeWidth={3} />
       </button>
@@ -648,13 +654,15 @@ export const BottomNav: React.FC<BottomNavProps> = ({
         type="button"
         onClick={() => onNavigate('inbox')}
         className={`relative flex flex-col items-center justify-center min-w-[46px] min-h-[44px] transition-colors ${
-          isInbox ? 'text-[#FF2E40]' : 'text-zinc-300 hover:text-white'
+          isInbox
+            ? 'text-[var(--vm-primary-bright)]'
+            : 'text-slate-600 dark:text-zinc-300 hover:text-slate-900 dark:hover:text-white'
         }`}
       >
         <div className="relative">
           <MessageSquare className="w-5 h-5" strokeWidth={isInbox ? 2.4 : 1.8} />
           {unreadInbox > 0 && (
-            <span className="absolute -top-1.5 -right-2 min-w-[15px] h-[15px] px-1 rounded-full bg-[#E50914] text-white text-[9px] font-bold flex items-center justify-center border border-white/50">
+            <span className="absolute -top-1.5 -right-2 min-w-[15px] h-[15px] px-1 rounded-full bg-[var(--vm-primary)] text-white text-[9px] font-bold flex items-center justify-center border border-white/50">
               {unreadInbox}
             </span>
           )}
@@ -666,7 +674,9 @@ export const BottomNav: React.FC<BottomNavProps> = ({
         type="button"
         onClick={() => onNavigate('profile')}
         className={`flex flex-col items-center justify-center min-w-[46px] min-h-[44px] transition-colors ${
-          isProfile ? 'text-[#FF2E40]' : 'text-zinc-300 hover:text-white'
+          isProfile
+            ? 'text-[var(--vm-primary-bright)]'
+            : 'text-slate-600 dark:text-zinc-300 hover:text-slate-900 dark:hover:text-white'
         }`}
       >
         <User className="w-5 h-5" strokeWidth={isProfile ? 2.4 : 1.8} />

@@ -1,0 +1,19 @@
+{
+  "name": "VidMate LIVE",
+  "short_name": "VidMate",
+  "description": "VidMate LIVE — Short Video, Live Streaming, Audio & Party Rooms, Store & VIP.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#050203",
+  "theme_color": "#e50914",
+  "icons": [
+    {
+      "src": "/icons/vidmate-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

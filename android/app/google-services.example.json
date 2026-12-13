@@ -1,0 +1,47 @@
+{
+  "project_info": {
+    "project_number": "142960125145",
+    "project_id": "gen-lang-client-0373679490",
+    "storage_bucket": "gen-lang-client-0373679490.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "<REPLACE_WITH_FIREBASE_ANDROID_APP_ID>",
+        "android_client_info": {
+          "package_name": "com.vidmate.live"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "<REPLACE_WITH_ANDROID_OAUTH_CLIENT_ID_FOR_SHA1>",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.vidmate.live",
+            "certificate_hash": "<REPLACE_WITH_KEYSTORE_SHA1_LOWERCASE_NO_COLONS>"
+          }
+        },
+        {
+          "client_id": "142960125145-olrmquque6cdpleo3off5drnqu3p0367.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "<REPLACE_WITH_ANDROID_FIREBASE_API_KEY>"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "142960125145-olrmquque6cdpleo3off5drnqu3p0367.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

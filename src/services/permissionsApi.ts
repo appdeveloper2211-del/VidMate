@@ -9,10 +9,21 @@ import type {
   SystemRole,
 } from '../../server';
 import type {
+  AccountStatus,
+  AdminAuditEntry,
+  AdminDashboardData,
+  AdminNotificationBroadcast,
+  AdminUserRecord,
+  AdminWalletTransaction,
+  AppThemeId,
   DirectMessage,
   GameId,
   GameRoundResult,
+  GiftItem,
   InboxThread,
+  PublicAppSettings,
+  ReportRecord,
+  StoreCatalogItem,
   VideoPost,
   WalletTransaction,
 } from '../types';
@@ -169,6 +180,12 @@ export interface RealtimeEventHandlers {
   onStreamUpdated?: (data: Record<string, unknown>) => void;
   onRoomsUpdated?: (data: Record<string, unknown>) => void;
   onRoomUpdated?: (data: Record<string, unknown>) => void;
+  onThemeUpdated?: (data: Record<string, unknown>) => void;
+  onAppSettingsUpdated?: (data: Record<string, unknown>) => void;
+  onCatalogUpdated?: (data: Record<string, unknown>) => void;
+  onNotificationsUpdated?: (data: Record<string, unknown>) => void;
+  onWalletUpdated?: (data: Record<string, unknown>) => void;
+  onProfileUpdated?: (data: Record<string, unknown>) => void;
 }
 
 export function subscribeRealtimeEvents(handlers: RealtimeEventHandlers): () => void {
@@ -195,11 +212,23 @@ export function subscribeRealtimeEvents(handlers: RealtimeEventHandlers): () => 
   const onStream = (ev: Event) => handlers.onStreamUpdated?.(parseData(ev));
   const onRooms = (ev: Event) => handlers.onRoomsUpdated?.(parseData(ev));
   const onRoom = (ev: Event) => handlers.onRoomUpdated?.(parseData(ev));
+  const onTheme = (ev: Event) => handlers.onThemeUpdated?.(parseData(ev));
+  const onSettings = (ev: Event) => handlers.onAppSettingsUpdated?.(parseData(ev));
+  const onCatalog = (ev: Event) => handlers.onCatalogUpdated?.(parseData(ev));
+  const onNotifications = (ev: Event) => handlers.onNotificationsUpdated?.(parseData(ev));
+  const onWallet = (ev: Event) => handlers.onWalletUpdated?.(parseData(ev));
+  const onProfile = (ev: Event) => handlers.onProfileUpdated?.(parseData(ev));
 
   es.addEventListener('streams_updated', onStreams);
   es.addEventListener('stream_updated', onStream);
   es.addEventListener('rooms_updated', onRooms);
   es.addEventListener('room_updated', onRoom);
+  es.addEventListener('theme_updated', onTheme);
+  es.addEventListener('app_settings_updated', onSettings);
+  es.addEventListener('catalog_updated', onCatalog);
+  es.addEventListener('notifications_updated', onNotifications);
+  es.addEventListener('wallet_updated', onWallet);
+  es.addEventListener('profile_updated', onProfile);
 
   return () => {
     if (!es) return;
@@ -207,6 +236,12 @@ export function subscribeRealtimeEvents(handlers: RealtimeEventHandlers): () => 
     es.removeEventListener('stream_updated', onStream);
     es.removeEventListener('rooms_updated', onRooms);
     es.removeEventListener('room_updated', onRoom);
+    es.removeEventListener('theme_updated', onTheme);
+    es.removeEventListener('app_settings_updated', onSettings);
+    es.removeEventListener('catalog_updated', onCatalog);
+    es.removeEventListener('notifications_updated', onNotifications);
+    es.removeEventListener('wallet_updated', onWallet);
+    es.removeEventListener('profile_updated', onProfile);
     es.close();
   };
 }
@@ -276,6 +311,7 @@ export async function createBackendSession(params: {
     guestApproved: boolean;
     coins?: number;
     isTestAccount?: boolean;
+    isAdmin?: boolean;
     isTestSandbox?: boolean;
     profile?: ServerUserProfile;
   };
@@ -1183,5 +1219,362 @@ export async function playGameApi(params: {
     round: data.round,
     coins: typeof data.coins === 'number' ? data.coins : undefined,
     transaction: data.transaction,
+  };
+}
+
+// ==========================================
+// PUBLIC SETTINGS, THEME, REPORTS & SUPER ADMIN APIs
+// ==========================================
+export async function fetchAdminStatusApi(): Promise<{
+  isAdmin: boolean;
+  email: string | null;
+  emailVerified: boolean;
+} | null> {
+  try {
+    const authHeader = await ensureAuthHeader();
+    if (!authHeader) return null;
+    const res = await authFetch('/api/auth/admin-status');
+    if (!res.ok) return null;
+    return safeParseJson<{ isAdmin: boolean; email: string | null; emailVerified: boolean }>(res);
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchPublicSettingsApi(): Promise<{
+  settings: PublicAppSettings;
+  gifts: Array<GiftItem & { enabled?: boolean }>;
+  storeItems: StoreCatalogItem[];
+} | null> {
+  try {
+    const res = await fetch(apiUrl('/api/settings/public'));
+    if (!res.ok) return null;
+    return safeParseJson(res);
+  } catch {
+    return null;
+  }
+}
+
+export async function updatePersonalThemeApi(theme: AppThemeId): Promise<{
+  ok: boolean;
+  error?: string;
+  personalTheme?: AppThemeId;
+}> {
+  const res = await authFetch('/api/profile/theme', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ theme }),
+  });
+  const data = (await safeParseJson<{ ok?: boolean; error?: string; personalTheme?: AppThemeId }>(res)) || {};
+  return { ok: res.ok, error: data.error, personalTheme: data.personalTheme };
+}
+
+export async function submitReportApi(params: {
+  targetType: 'room' | 'live' | 'user' | 'video';
+  targetId: string;
+  reason: string;
+}): Promise<{ ok: boolean; error?: string; report?: ReportRecord }> {
+  const res = await authFetch('/api/reports', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  const data = (await safeParseJson<{ ok?: boolean; error?: string; report?: ReportRecord }>(res)) || {};
+  return { ok: res.ok, error: data.error, report: data.report };
+}
+
+export async function fetchAdminDashboardApi(): Promise<{
+  ok: boolean;
+  error?: string;
+  data?: AdminDashboardData;
+}> {
+  const res = await authFetch('/api/admin/dashboard');
+  const json = await safeParseJson<AdminDashboardData & { error?: string }>(res);
+  if (!res.ok) return { ok: false, error: json?.error || `Failed (${res.status})` };
+  if (!json) return { ok: false, error: 'Empty dashboard response' };
+  return { ok: true, data: json };
+}
+
+export async function fetchAdminUsersApi(
+  q = '',
+  status = 'all'
+): Promise<{ ok: boolean; error?: string; users: AdminUserRecord[]; total: number }> {
+  const res = await authFetch(
+    `/api/admin/users?q=${encodeURIComponent(q)}&status=${encodeURIComponent(status)}`
+  );
+  const json = (await safeParseJson<{ users?: AdminUserRecord[]; total?: number; error?: string }>(res)) || {};
+  return {
+    ok: res.ok,
+    error: json.error,
+    users: Array.isArray(json.users) ? json.users : [],
+    total: Number(json.total || 0),
+  };
+}
+
+export async function updateAdminUserApi(
+  userId: string,
+  updates: Partial<{
+    name: string;
+    handle: string;
+    bio: string;
+    city: string;
+    countryCode: string;
+    verified: boolean;
+    adminNotes: string;
+  }>
+): Promise<{ ok: boolean; error?: string; user?: AdminUserRecord }> {
+  const res = await authFetch(`/api/admin/users/${encodeURIComponent(userId)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(updates),
+  });
+  const json = (await safeParseJson<{ error?: string; user?: AdminUserRecord }>(res)) || {};
+  return { ok: res.ok, error: json.error, user: json.user };
+}
+
+export async function setAdminUserStatusApi(
+  userId: string,
+  params: { status: AccountStatus; reason: string; durationHours?: number }
+): Promise<{ ok: boolean; error?: string; user?: AdminUserRecord }> {
+  const res = await authFetch(`/api/admin/users/${encodeURIComponent(userId)}/status`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  const json = (await safeParseJson<{ error?: string; user?: AdminUserRecord }>(res)) || {};
+  return { ok: res.ok, error: json.error, user: json.user };
+}
+
+export async function adjustAdminWalletApi(params: {
+  userId: string;
+  mode: 'add' | 'deduct';
+  amount: number;
+  reason: string;
+  idempotencyKey: string;
+}): Promise<{ ok: boolean; error?: string; coins?: number; transaction?: AdminWalletTransaction }> {
+  const res = await authFetch('/api/admin/wallet/adjust', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Idempotency-Key': params.idempotencyKey,
+    },
+    body: JSON.stringify(params),
+  });
+  const json = (await safeParseJson<{
+    error?: string;
+    coins?: number;
+    transaction?: AdminWalletTransaction;
+  }>(res)) || {};
+  return { ok: res.ok, error: json.error, coins: json.coins, transaction: json.transaction };
+}
+
+export async function fetchAdminWalletTransactionsApi(): Promise<AdminWalletTransaction[]> {
+  const res = await authFetch('/api/admin/wallet/transactions');
+  if (!res.ok) return [];
+  const json = (await safeParseJson<{ transactions?: AdminWalletTransaction[] }>(res)) || {};
+  return Array.isArray(json.transactions) ? json.transactions : [];
+}
+
+export async function updateAdminVipLevelApi(
+  userId: string,
+  params: {
+    vipLevel: number;
+    level: number;
+    equippedFrame?: string;
+    entryEffect?: string;
+    reason?: string;
+  }
+): Promise<{ ok: boolean; error?: string; user?: AdminUserRecord }> {
+  const res = await authFetch(`/api/admin/users/${encodeURIComponent(userId)}/vip-level`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  const json = (await safeParseJson<{ error?: string; user?: AdminUserRecord }>(res)) || {};
+  return { ok: res.ok, error: json.error, user: json.user };
+}
+
+export async function fetchAdminGiftsApi(): Promise<Array<GiftItem & { enabled: boolean }>> {
+  const res = await authFetch('/api/admin/gifts');
+  if (!res.ok) return [];
+  const json = (await safeParseJson<{ gifts?: Array<GiftItem & { enabled: boolean }> }>(res)) || {};
+  return Array.isArray(json.gifts) ? json.gifts : [];
+}
+
+export async function createAdminGiftApi(
+  payload: Omit<GiftItem, 'id'> & { enabled?: boolean }
+): Promise<{ ok: boolean; error?: string; gifts?: Array<GiftItem & { enabled: boolean }> }> {
+  const res = await authFetch('/api/admin/gifts', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const json = (await safeParseJson<{ error?: string; gifts?: Array<GiftItem & { enabled: boolean }> }>(res)) || {};
+  return { ok: res.ok, error: json.error, gifts: json.gifts };
+}
+
+export async function updateAdminGiftApi(
+  id: string,
+  payload: Partial<GiftItem & { enabled: boolean }>
+): Promise<{ ok: boolean; error?: string; gifts?: Array<GiftItem & { enabled: boolean }> }> {
+  const res = await authFetch(`/api/admin/gifts/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const json = (await safeParseJson<{ error?: string; gifts?: Array<GiftItem & { enabled: boolean }> }>(res)) || {};
+  return { ok: res.ok, error: json.error, gifts: json.gifts };
+}
+
+export async function deleteAdminGiftApi(
+  id: string
+): Promise<{ ok: boolean; error?: string; gifts?: Array<GiftItem & { enabled: boolean }> }> {
+  const res = await authFetch(`/api/admin/gifts/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+  const json = (await safeParseJson<{ error?: string; gifts?: Array<GiftItem & { enabled: boolean }> }>(res)) || {};
+  return { ok: res.ok, error: json.error, gifts: json.gifts };
+}
+
+export async function fetchAdminActiveRoomsApi(): Promise<{
+  liveStreams: ServerLiveStream[];
+  partyRooms: ServerRoom[];
+}> {
+  const res = await authFetch('/api/admin/rooms');
+  if (!res.ok) return { liveStreams: [], partyRooms: [] };
+  const json = (await safeParseJson<{ liveStreams?: ServerLiveStream[]; partyRooms?: ServerRoom[] }>(res)) || {};
+  return {
+    liveStreams: Array.isArray(json.liveStreams) ? json.liveStreams : [],
+    partyRooms: Array.isArray(json.partyRooms) ? json.partyRooms : [],
+  };
+}
+
+export async function adminForceEndLiveApi(id: string): Promise<{ ok: boolean; error?: string }> {
+  const res = await authFetch(`/api/admin/live/${encodeURIComponent(id)}/end`, { method: 'POST' });
+  const json = (await safeParseJson<{ error?: string }>(res)) || {};
+  return { ok: res.ok, error: json.error };
+}
+
+export async function adminForceEndRoomApi(id: string): Promise<{ ok: boolean; error?: string }> {
+  const res = await authFetch(`/api/admin/rooms/${encodeURIComponent(id)}/end`, { method: 'POST' });
+  const json = (await safeParseJson<{ error?: string }>(res)) || {};
+  return { ok: res.ok, error: json.error };
+}
+
+export async function fetchAdminStoreApi(): Promise<StoreCatalogItem[]> {
+  const res = await authFetch('/api/admin/store');
+  if (!res.ok) return [];
+  const json = (await safeParseJson<{ items?: StoreCatalogItem[] }>(res)) || {};
+  return Array.isArray(json.items) ? json.items : [];
+}
+
+export async function createAdminStoreItemApi(
+  payload: Omit<StoreCatalogItem, 'id'>
+): Promise<{ ok: boolean; error?: string; items?: StoreCatalogItem[] }> {
+  const res = await authFetch('/api/admin/store', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const json = (await safeParseJson<{ error?: string; items?: StoreCatalogItem[] }>(res)) || {};
+  return { ok: res.ok, error: json.error, items: json.items };
+}
+
+export async function updateAdminStoreItemApi(
+  id: string,
+  payload: Partial<StoreCatalogItem>
+): Promise<{ ok: boolean; error?: string; items?: StoreCatalogItem[] }> {
+  const res = await authFetch(`/api/admin/store/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const json = (await safeParseJson<{ error?: string; items?: StoreCatalogItem[] }>(res)) || {};
+  return { ok: res.ok, error: json.error, items: json.items };
+}
+
+export async function deleteAdminStoreItemApi(
+  id: string
+): Promise<{ ok: boolean; error?: string; items?: StoreCatalogItem[] }> {
+  const res = await authFetch(`/api/admin/store/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  const json = (await safeParseJson<{ error?: string; items?: StoreCatalogItem[] }>(res)) || {};
+  return { ok: res.ok, error: json.error, items: json.items };
+}
+
+export async function fetchAdminNotificationsApi(): Promise<AdminNotificationBroadcast[]> {
+  const res = await authFetch('/api/admin/notifications');
+  if (!res.ok) return [];
+  const json = (await safeParseJson<{ broadcasts?: AdminNotificationBroadcast[] }>(res)) || {};
+  return Array.isArray(json.broadcasts) ? json.broadcasts : [];
+}
+
+export async function sendAdminNotificationApi(params: {
+  targetMode: 'all' | 'vip' | 'uids';
+  minVipLevel?: number;
+  targetUids?: string[];
+  title: string;
+  message: string;
+}): Promise<{ ok: boolean; error?: string; broadcast?: AdminNotificationBroadcast }> {
+  const res = await authFetch('/api/admin/notifications/send', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  const json = (await safeParseJson<{ error?: string; broadcast?: AdminNotificationBroadcast }>(res)) || {};
+  return { ok: res.ok, error: json.error, broadcast: json.broadcast };
+}
+
+export async function fetchAdminReportsApi(status = 'all'): Promise<ReportRecord[]> {
+  const res = await authFetch(`/api/admin/reports?status=${encodeURIComponent(status)}`);
+  if (!res.ok) return [];
+  const json = (await safeParseJson<{ reports?: ReportRecord[] }>(res)) || {};
+  return Array.isArray(json.reports) ? json.reports : [];
+}
+
+export async function resolveAdminReportApi(
+  id: string,
+  params: { status: 'reviewed' | 'dismissed'; resolutionNote?: string }
+): Promise<{ ok: boolean; error?: string; report?: ReportRecord }> {
+  const res = await authFetch(`/api/admin/reports/${encodeURIComponent(id)}/resolve`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  const json = (await safeParseJson<{ error?: string; report?: ReportRecord }>(res)) || {};
+  return { ok: res.ok, error: json.error, report: json.report };
+}
+
+export async function fetchAdminSettingsApi(): Promise<PublicAppSettings | null> {
+  const res = await authFetch('/api/admin/settings');
+  if (!res.ok) return null;
+  const json = (await safeParseJson<{ settings?: PublicAppSettings }>(res)) || {};
+  return json.settings || null;
+}
+
+export async function updateAdminSettingsApi(
+  updates: Partial<PublicAppSettings>
+): Promise<{ ok: boolean; error?: string; settings?: PublicAppSettings }> {
+  const res = await authFetch('/api/admin/settings', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(updates),
+  });
+  const json = (await safeParseJson<{ error?: string; settings?: PublicAppSettings }>(res)) || {};
+  return { ok: res.ok, error: json.error, settings: json.settings };
+}
+
+export async function fetchAdminAuditApi(): Promise<{
+  adminEntries: AdminAuditEntry[];
+  systemEntries: AdminDashboardData['recentSystemEvents'];
+}> {
+  const res = await authFetch('/api/admin/audit');
+  if (!res.ok) return { adminEntries: [], systemEntries: [] };
+  const json = (await safeParseJson<{
+    adminEntries?: AdminAuditEntry[];
+    systemEntries?: AdminDashboardData['recentSystemEvents'];
+  }>(res)) || {};
+  return {
+    adminEntries: Array.isArray(json.adminEntries) ? json.adminEntries : [],
+    systemEntries: Array.isArray(json.systemEntries) ? json.systemEntries : [],
   };
 }

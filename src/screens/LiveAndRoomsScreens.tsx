@@ -109,23 +109,23 @@ export const GuestLiveScreen: React.FC<{
   }
 
   return (
-    <div className="flex-1 flex flex-col bg-[#060204] overflow-hidden">
-      <header className="px-4 pt-3 pb-2 flex items-center justify-between border-b border-[#ff3a4a]/25">
+    <div className="flex-1 flex flex-col vm-bg-app overflow-hidden">
+      <header className="px-4 pt-3 pb-2 flex items-center justify-between border-b vm-divider">
         <button
           type="button"
           onClick={() => onNavigate('live')}
-          className="w-8 h-8 flex items-center justify-center text-zinc-300 hover:text-white"
+          className="w-8 h-8 flex items-center justify-center text-slate-600 dark:text-zinc-300 hover:text-slate-900 dark:hover:text-white"
         >
           <ArrowLeft className="w-5 h-5" />
         </button>
 
-        <h1 className="text-sm font-display font-bold text-white">Guest Live Stage</h1>
+        <h1 className="text-sm font-display font-bold text-slate-900 dark:text-white">Guest Live Stage</h1>
 
         <button
           type="button"
           onClick={() => void loadStreams()}
           aria-label="Refresh Guest Live"
-          className="w-8 h-8 flex items-center justify-center text-zinc-300 hover:text-white"
+          className="w-8 h-8 flex items-center justify-center text-slate-600 dark:text-zinc-300 hover:text-slate-900 dark:hover:text-white"
         >
           <RefreshCw className="w-4 h-4" />
         </button>
@@ -133,14 +133,14 @@ export const GuestLiveScreen: React.FC<{
 
       <div className="flex-1 overflow-y-auto px-4 py-4 space-y-3 no-scrollbar">
         {loading ? (
-          <div className="py-12 text-center text-xs text-zinc-400">
+          <div className="py-12 text-center text-xs text-slate-500 dark:text-zinc-400">
             Checking active broadcasts accepting guests...
           </div>
         ) : mergedStreams.length === 0 ? (
           <div className="vm-card rounded-2xl p-6 text-center space-y-3">
             <VideoIcon className="w-9 h-9 text-[#FF3847] mx-auto" />
-            <h2 className="text-sm font-bold text-white">No Active Guest Broadcasts</h2>
-            <p className="text-[11px] text-zinc-400">
+            <h2 className="text-sm font-bold text-slate-900 dark:text-white">No Active Guest Broadcasts</h2>
+            <p className="text-[11px] text-slate-500 dark:text-zinc-400">
               Start your own live broadcast or join an active live stream from the Live tab to request a guest seat.
             </p>
             <button
@@ -167,13 +167,13 @@ export const GuestLiveScreen: React.FC<{
                 />
                 <div className="min-w-0">
                   <div className="flex items-center gap-1">
-                    <span className="text-xs font-bold text-white truncate">
+                    <span className="text-xs font-bold text-slate-900 dark:text-white truncate">
                       {s.hostName}
                     </span>
                     <VerifiedBadge className="w-3 h-3 shrink-0" />
                   </div>
-                  <div className="text-[11px] text-zinc-300 truncate">{s.title}</div>
-                  <div className="text-[10px] text-zinc-400 flex items-center gap-2 mt-0.5 font-mono-num">
+                  <div className="text-[11px] text-slate-600 dark:text-zinc-300 truncate">{s.title}</div>
+                  <div className="text-[10px] text-slate-500 dark:text-zinc-400 flex items-center gap-2 mt-0.5 font-mono-num">
                     <span className="inline-flex items-center gap-1">
                       <Users className="w-3 h-3" /> {s.viewers}
                     </span>

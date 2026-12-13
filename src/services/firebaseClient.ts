@@ -1,3 +1,5 @@
+import { Capacitor } from '@capacitor/core';
+import { FirebaseAuthentication } from '@capacitor-firebase/authentication';
 import { initializeApp, getApps, FirebaseApp } from 'firebase/app';
 import {
   browserLocalPersistence,
@@ -14,6 +16,7 @@ import {
   sendEmailVerification,
   sendPasswordResetEmail,
   setPersistence,
+  signInWithCredential,
   signInWithEmailAndPassword,
   signInWithPhoneNumber,
   signInWithPopup,
@@ -188,13 +191,41 @@ export function getFirebaseAuthErrorMessage(error: unknown): string {
     typeof error === 'object' && error !== null && 'code' in error
       ? String((error as { code: unknown }).code)
       : '';
+  const rawMessage = error instanceof Error ? error.message : String(error || '');
+  const lowerMessage = rawMessage.toLowerCase();
+  const isNative = Capacitor.isNativePlatform();
   const currentHost =
     typeof window !== 'undefined' && window.location.hostname
       ? window.location.hostname
       : 'this domain';
+
+  if (
+    isNative &&
+    (code === '10' ||
+      code === '12500' ||
+      lowerMessage.includes('developer_error') ||
+      lowerMessage.includes('will_be_overridden') ||
+      lowerMessage.includes('missing google sign-in id token') ||
+      lowerMessage.includes('10:') ||
+      lowerMessage.includes('12500'))
+  ) {
+    return 'Android Google Sign-In needs android/app/google-services.json and your app SHA-1 / SHA-256 registered in Firebase Console.';
+  }
+
+  if (
+    code === '12501' ||
+    lowerMessage.includes('sign in was cancelled') ||
+    lowerMessage.includes('user canceled') ||
+    lowerMessage.includes('user cancelled')
+  ) {
+    return 'Google Sign-In was canceled before completion.';
+  }
+
   switch (code) {
     case 'auth/unauthorized-domain':
-      return `Domain "${currentHost}" is not authorized in Firebase Authentication. Add "${currentHost}" under Firebase Console → Authentication → Settings → Authorized domains.`;
+      return isNative
+        ? 'Native Android Google Sign-In requires android/app/google-services.json and SHA-1 / SHA-256 configured in Firebase Console.'
+        : `Domain "${currentHost}" is not authorized in Firebase Authentication. Add "${currentHost}" under Firebase Console → Authentication → Settings → Authorized domains.`;
     case 'auth/cancelled-popup-request':
       return 'Another sign-in popup is already open. Please complete or close it and try again.';
     case 'auth/account-exists-with-different-credential':
@@ -230,12 +261,36 @@ export function getFirebaseAuthErrorMessage(error: unknown): string {
     case 'auth/requires-recent-login':
       return 'Your session has expired. Please sign in again.';
     default:
-      return error instanceof Error ? error.message : 'Authentication failed.';
+      return rawMessage || 'Authentication failed.';
   }
 }
 
 export async function signInWithGoogleFirebase(rememberMe = getRememberMePreference()): Promise<User> {
   await setAuthPersistencePreference(rememberMe);
+  if (Capacitor.isNativePlatform()) {
+    let nativeResult: Awaited<ReturnType<typeof FirebaseAuthentication.signInWithGoogle>> | null = null;
+    try {
+      nativeResult = await FirebaseAuthentication.signInWithGoogle();
+    } catch (primaryErr) {
+      const msg = primaryErr instanceof Error ? primaryErr.message.toLowerCase() : String(primaryErr).toLowerCase();
+      const isCancel = msg.includes('cancel') || msg.includes('12501');
+      if (isCancel) {
+        throw primaryErr;
+      }
+      nativeResult = await FirebaseAuthentication.signInWithGoogle({
+        useCredentialManager: false,
+      });
+    }
+    const idToken = nativeResult?.credential?.idToken;
+    if (!idToken) {
+      throw new Error(
+        'Missing Google Sign-In ID token on native Android. Ensure android/app/google-services.json and SHA-1/SHA-256 are configured in Firebase Console.'
+      );
+    }
+    const credential = GoogleAuthProvider.credential(idToken);
+    const cred = await signInWithCredential(auth, credential);
+    return cred.user;
+  }
   const provider = new GoogleAuthProvider();
   provider.setCustomParameters({ prompt: 'select_account' });
   const cred = await signInWithPopup(auth, provider);
@@ -304,6 +359,9 @@ export async function requestPhoneOtpFirebase(
 }
 
 export async function logoutFirebase(): Promise<void> {
+  if (Capacitor.isNativePlatform()) {
+    await FirebaseAuthentication.signOut().catch(() => {});
+  }
   await signOut(auth);
 }
 

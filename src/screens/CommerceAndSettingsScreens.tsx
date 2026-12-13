@@ -1,7 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
-  Settings,
   ChevronRight,
   Gift,
   Sparkles,
@@ -23,12 +22,20 @@ import {
   Check,
   LogOut,
   X,
+  Palette,
 } from 'lucide-react';
 import {
   COIN_PACKAGES,
   STORE_GIFTS,
 } from '../data/mockData';
-import { CoinPackage, GiftItem, ScreenId, WalletTransaction } from '../types';
+import {
+  CoinPackage,
+  GiftArtId,
+  GiftItem,
+  ScreenId,
+  StoreCatalogItem,
+  WalletTransaction,
+} from '../types';
 import {
   CoinIcon,
   CoinStackIcon,
@@ -41,26 +48,59 @@ import {
   auth,
 } from '../services/firebaseClient';
 import { updatePrivacySettingsInFirestore } from '../services/firebaseDataService';
+import { useTheme } from '../theme/ThemeContext';
+import { getThemeDefinition, VIDMATE_THEMES } from '../theme/themes';
 
+const VALID_ARTS = new Set<GiftArtId>(['rose', 'car', 'castle', 'wings', 'lion', 'heart', 'box']);
+
+function toGiftArt(val?: string): GiftArtId {
+  return val && VALID_ARTS.has(val as GiftArtId) ? (val as GiftArtId) : 'box';
+}
 
 interface StoreProps {
   coins: number;
+  storeCatalog?: StoreCatalogItem[];
+  giftsCatalog?: GiftItem[];
   onBuyGift: (gift: GiftItem) => boolean;
   onNavigate: (screen: ScreenId) => void;
 }
 
 export const StoreScreen: React.FC<StoreProps> = ({
   coins,
+  storeCatalog,
+  giftsCatalog,
   onBuyGift,
   onNavigate,
 }) => {
   const [category, setCategory] = useState<'All' | 'Gifts' | 'Frames' | 'Entry' | 'VIP'>('All');
   const [toast, setToast] = useState<string | null>(null);
 
+  const combinedItems = useMemo<GiftItem[]>(() => {
+    const baseGifts = giftsCatalog && giftsCatalog.length > 0 ? giftsCatalog : STORE_GIFTS;
+    const extraStoreItems: GiftItem[] = (storeCatalog || [])
+      .filter((s) => s.enabled !== false && s.type !== 'coin_package')
+      .map((s) => ({
+        id: s.id,
+        name: s.name,
+        price: Number(s.coinPrice || 500),
+        art: toGiftArt(s.art),
+        category:
+          s.type === 'vip_package'
+            ? 'VIP'
+            : s.type === 'frame'
+            ? 'Frames'
+            : 'Entry',
+        description: s.description || 'Store catalog item',
+        effectLabel: s.effectLabel || s.name,
+      }));
+    const existingIds = new Set(baseGifts.map((g) => g.id));
+    return [...baseGifts, ...extraStoreItems.filter((item) => !existingIds.has(item.id))];
+  }, [giftsCatalog, storeCatalog]);
+
   const visibleItems =
     category === 'All'
-      ? STORE_GIFTS
-      : STORE_GIFTS.filter((g) => g.category === category);
+      ? combinedItems
+      : combinedItems.filter((g) => g.category === category);
 
   const handlePurchase = (item: GiftItem) => {
     const ok = onBuyGift(item);
@@ -77,21 +117,20 @@ export const StoreScreen: React.FC<StoreProps> = ({
   };
 
   return (
-    <div className="relative flex-1 flex flex-col bg-[#060204] overflow-hidden">
-      {/* Header: < Store Settings */}
+    <div className="relative flex-1 flex flex-col vm-bg-app overflow-hidden">
       <header className="px-4 pt-3 pb-2 flex items-center justify-between">
         <button
           type="button"
           onClick={() => onNavigate('profile')}
-          className="w-8 h-8 flex items-center justify-center text-white"
+          className="w-8 h-8 flex items-center justify-center text-slate-900 dark:text-white"
         >
           <ArrowLeft className="w-5 h-5" />
         </button>
-        <h1 className="text-base font-display font-bold text-white">Store</h1>
+        <h1 className="text-base font-display font-bold text-slate-900 dark:text-white">Store</h1>
         <button
           type="button"
           onClick={() => onNavigate('wallet')}
-          className="px-2.5 py-1 rounded-full vm-gloss-dark-btn text-[10px] font-bold text-[#F5B82E] flex items-center gap-1 font-mono-num"
+          className="px-2.5 py-1 rounded-full vm-gloss-dark-btn text-[10px] font-bold text-amber-600 dark:text-[#F5B82E] flex items-center gap-1 font-mono-num"
         >
           <CoinIcon className="w-3.5 h-3.5" />
           <span>{coins.toLocaleString()}</span>
@@ -99,16 +138,15 @@ export const StoreScreen: React.FC<StoreProps> = ({
       </header>
 
       <div className="flex-1 overflow-y-auto px-3.5 pb-4 space-y-3.5 no-scrollbar">
-        {/* Hero VIP Membership Banner */}
         <div className="vm-card-gold rounded-2xl p-3.5 flex items-center gap-3 relative overflow-hidden">
           <div className="w-16 h-14 flex items-center justify-center shrink-0">
             <CrownIcon className="w-14 h-10" />
           </div>
           <div className="flex-1 min-w-0">
-            <h2 className="text-sm font-display font-extrabold text-[#FFE07D]">
+            <h2 className="text-sm font-display font-extrabold text-amber-700 dark:text-[#FFE07D]">
               VIP Membership
             </h2>
-            <p className="text-[11px] text-zinc-200 mt-0.5">
+            <p className="text-[11px] text-slate-600 dark:text-zinc-200 mt-0.5">
               Get Exclusive Privileges
             </p>
             <button
@@ -121,13 +159,12 @@ export const StoreScreen: React.FC<StoreProps> = ({
           </div>
         </div>
 
-        {/* 4 Category Tiles: Gifts | Frames | Entry | VIP */}
         <div className="grid grid-cols-4 gap-2">
           {[
             { label: 'Gifts' as const, icon: Gift, color: 'text-[#FF3847]' },
-            { label: 'Frames' as const, icon: Frame, color: 'text-purple-400' },
-            { label: 'Entry' as const, icon: Sparkles, color: 'text-[#F5B82E]' },
-            { label: 'VIP' as const, icon: Crown, color: 'text-[#FFE07D]' },
+            { label: 'Frames' as const, icon: Frame, color: 'text-purple-500 dark:text-purple-400' },
+            { label: 'Entry' as const, icon: Sparkles, color: 'text-amber-500 dark:text-[#F5B82E]' },
+            { label: 'VIP' as const, icon: Crown, color: 'text-amber-600 dark:text-[#FFE07D]' },
           ].map((tile) => {
             const Icon = tile.icon;
             const active = category === tile.label;
@@ -140,44 +177,42 @@ export const StoreScreen: React.FC<StoreProps> = ({
                   active ? 'vm-card-gold' : 'vm-card hover:brightness-110'
                 }`}
               >
-                <div className="w-9 h-9 rounded-xl bg-black/50 border border-white/15 flex items-center justify-center">
+                <div className="w-9 h-9 rounded-xl bg-slate-200/70 dark:bg-black/50 border border-slate-300 dark:border-white/15 flex items-center justify-center">
                   <Icon className={`w-5 h-5 ${tile.color}`} />
                 </div>
-                <span className="text-[11px] font-semibold text-white">{tile.label}</span>
+                <span className="text-[11px] font-semibold text-slate-900 dark:text-white">{tile.label}</span>
               </button>
             );
           })}
         </div>
 
-        {/* Section Header */}
         <div className="flex items-center justify-between">
-          <h3 className="text-sm font-display font-bold text-white">Hot Gifts</h3>
+          <h3 className="text-sm font-display font-bold text-slate-900 dark:text-white">Hot Gifts</h3>
           <button
             type="button"
             onClick={() => onNavigate('gifts')}
-            className="text-xs text-zinc-300 hover:text-white inline-flex items-center gap-0.5"
+            className="text-xs text-slate-600 dark:text-zinc-300 hover:text-slate-900 dark:hover:text-white inline-flex items-center gap-0.5"
           >
             <span>View All</span>
             <ChevronRight className="w-3.5 h-3.5" />
           </button>
         </div>
 
-        {/* Gift & Product Cards Grid */}
         <div className="grid grid-cols-3 gap-2.5">
           {visibleItems.map((item) => (
             <button
               key={item.id}
               type="button"
               onClick={() => handlePurchase(item)}
-              className="vm-card rounded-2xl p-2.5 flex flex-col items-center text-center hover:brightness-115 active:scale-95 transition-all"
+              className="vm-card rounded-2xl p-2.5 flex flex-col items-center text-center hover:brightness-110 active:scale-95 transition-all"
             >
               <div className="w-12 h-12 flex items-center justify-center">
                 <GiftArtwork id={item.art} className="w-11 h-11" />
               </div>
-              <span className="mt-1.5 text-[11px] font-semibold text-white truncate w-full">
+              <span className="mt-1.5 text-[11px] font-semibold text-slate-900 dark:text-white truncate w-full">
                 {item.name}
               </span>
-              <span className="mt-1 inline-flex items-center gap-1 text-[11px] font-bold text-[#F5B82E] font-mono-num">
+              <span className="mt-1 inline-flex items-center gap-1 text-[11px] font-bold text-amber-600 dark:text-[#F5B82E] font-mono-num">
                 <CoinIcon className="w-3.5 h-3.5" />
                 {item.price}
               </span>
@@ -197,13 +232,24 @@ export const StoreScreen: React.FC<StoreProps> = ({
 
 export const GiftsScreen: React.FC<{
   coins: number;
+  giftsCatalog?: GiftItem[];
   onSendGift: (gift: GiftItem, count?: number) => boolean;
   onNavigate: (screen: ScreenId) => void;
-}> = ({ coins, onSendGift, onNavigate }) => {
-  const [selected, setSelected] = useState<GiftItem>(STORE_GIFTS[0]);
+}> = ({ coins, giftsCatalog, onSendGift, onNavigate }) => {
+  const catalog = useMemo(
+    () => (giftsCatalog && giftsCatalog.length > 0 ? giftsCatalog : STORE_GIFTS),
+    [giftsCatalog]
+  );
+  const [selected, setSelected] = useState<GiftItem>(catalog[0]);
   const [combo, setCombo] = useState<1 | 10 | 99>(1);
   const [playBurstKey, setPlayBurstKey] = useState(0);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!catalog.some((g) => g.id === selected.id) && catalog.length > 0) {
+      setSelected(catalog[0]);
+    }
+  }, [catalog, selected.id]);
 
   const handleSend = () => {
     const ok = onSendGift(selected, combo);
@@ -218,39 +264,38 @@ export const GiftsScreen: React.FC<{
   };
 
   return (
-    <div className="relative flex-1 flex flex-col bg-[#060204] overflow-hidden">
+    <div className="relative flex-1 flex flex-col vm-bg-app overflow-hidden">
       <header className="px-4 pt-3 pb-2 flex items-center justify-between">
         <button
           type="button"
           onClick={() => onNavigate('store')}
-          className="w-8 h-8 flex items-center justify-center text-white"
+          className="w-8 h-8 flex items-center justify-center text-slate-900 dark:text-white"
         >
           <ArrowLeft className="w-5 h-5" />
         </button>
-        <h1 className="text-base font-display font-bold text-white">Gifts & Effects</h1>
+        <h1 className="text-base font-display font-bold text-slate-900 dark:text-white">Gifts & Effects</h1>
         <button
           type="button"
           onClick={() => onNavigate('wallet')}
-          className="px-2.5 py-1 rounded-full vm-gloss-dark-btn text-[10px] font-bold text-[#F5B82E] flex items-center gap-1 font-mono-num"
+          className="px-2.5 py-1 rounded-full vm-gloss-dark-btn text-[10px] font-bold text-amber-600 dark:text-[#F5B82E] flex items-center gap-1 font-mono-num"
         >
           <CoinIcon className="w-3.5 h-3.5" />
           <span>{coins.toLocaleString()}</span>
         </button>
       </header>
 
-      {/* Interactive Gift Animation Preview Stage */}
       <div className="mx-4 mt-1 h-48 rounded-3xl vm-card-gold relative overflow-hidden flex flex-col items-center justify-center p-4">
-        <div className="absolute inset-0 bg-[radial-gradient(circle_at_50%_45%,rgba(229,9,20,0.38),transparent_70%)] pointer-events-none" />
+        <div className="absolute inset-0 bg-[radial-gradient(circle_at_50%_45%,rgba(229,9,20,0.28),transparent_70%)] pointer-events-none" />
 
         <div
           key={playBurstKey}
           className="relative z-10 flex flex-col items-center animate-vm-glow"
         >
           <GiftArtwork id={selected.art} className="w-24 h-24 drop-shadow-[0_0_24px_rgba(245,184,46,0.65)]" />
-          <div className="mt-1.5 text-sm font-display font-extrabold text-white">
+          <div className="mt-1.5 text-sm font-display font-extrabold text-slate-900 dark:text-white">
             {selected.name}
           </div>
-          <p className="text-[11px] text-zinc-300 text-center max-w-[230px]">
+          <p className="text-[11px] text-slate-600 dark:text-zinc-300 text-center max-w-[230px]">
             {selected.description}
           </p>
         </div>
@@ -262,9 +307,8 @@ export const GiftsScreen: React.FC<{
         )}
       </div>
 
-      {/* Gift Grid */}
       <div className="flex-1 overflow-y-auto px-4 py-3 grid grid-cols-3 gap-2.5 no-scrollbar">
-        {STORE_GIFTS.map((gift) => {
+        {catalog.map((gift) => {
           const isSel = selected.id === gift.id;
           return (
             <button
@@ -279,10 +323,10 @@ export const GiftsScreen: React.FC<{
               }`}
             >
               <GiftArtwork id={gift.art} className="w-11 h-11" />
-              <span className="mt-1 text-[11px] font-semibold text-white truncate w-full text-center">
+              <span className="mt-1 text-[11px] font-semibold text-slate-900 dark:text-white truncate w-full text-center">
                 {gift.name}
               </span>
-              <span className="mt-0.5 inline-flex items-center gap-1 text-[10px] font-bold text-[#F5B82E] font-mono-num">
+              <span className="mt-0.5 inline-flex items-center gap-1 text-[10px] font-bold text-amber-600 dark:text-[#F5B82E] font-mono-num">
                 <CoinIcon className="w-3 h-3" />
                 {gift.price}
               </span>
@@ -291,8 +335,7 @@ export const GiftsScreen: React.FC<{
         })}
       </div>
 
-      {/* Combo & Send Bar */}
-      <div className="p-3.5 border-t border-white/10 flex items-center gap-2">
+      <div className="p-3.5 border-t vm-divider flex items-center gap-2">
         <div className="flex items-center gap-1 p-1 rounded-full vm-gloss-dark-btn">
           {([1, 10, 99] as const).map((n) => (
             <button
@@ -300,7 +343,7 @@ export const GiftsScreen: React.FC<{
               type="button"
               onClick={() => setCombo(n)}
               className={`px-2.5 py-1 rounded-full text-[11px] font-bold font-mono-num ${
-                combo === n ? 'vm-gloss-gold' : 'text-zinc-300'
+                combo === n ? 'vm-gloss-gold' : 'text-slate-600 dark:text-zinc-300'
               }`}
             >
               x{n}
@@ -323,6 +366,7 @@ export const GiftsScreen: React.FC<{
 interface WalletProps {
   coins: number;
   transactions: WalletTransaction[];
+  storeCatalog?: StoreCatalogItem[];
   onBuyCoins: (pkg: CoinPackage) => void;
   onEarnDaily: () => void;
   onNavigate: (screen: ScreenId) => void;
@@ -331,12 +375,26 @@ interface WalletProps {
 export const WalletScreen: React.FC<WalletProps> = ({
   coins,
   transactions,
+  storeCatalog,
   onBuyCoins,
   onEarnDaily,
   onNavigate,
 }) => {
   const [subPanel, setSubPanel] = useState<'packages' | 'history'>('packages');
   const [toast, setToast] = useState<string | null>(null);
+
+  const coinPackages = useMemo<CoinPackage[]>(() => {
+    const dynamic = (storeCatalog || [])
+      .filter((item) => item.enabled !== false && item.type === 'coin_package' && Number(item.coins || 0) > 0)
+      .map((item) => ({
+        id: item.id,
+        coins: Number(item.coins || 0),
+        label: item.label || `${Number(item.coins || 0).toLocaleString()} Coins`,
+        price: item.priceLabel || '$4.99',
+        bonus: item.bonus,
+      }));
+    return dynamic.length > 0 ? dynamic : COIN_PACKAGES;
+  }, [storeCatalog]);
 
   const handleTopUp = (pkg: CoinPackage) => {
     onBuyCoins(pkg);
@@ -345,36 +403,34 @@ export const WalletScreen: React.FC<WalletProps> = ({
   };
 
   return (
-    <div className="relative flex-1 flex flex-col bg-[#060204] overflow-hidden">
-      {/* Header matching reference: < Wallet Icon */}
+    <div className="relative flex-1 flex flex-col vm-bg-app overflow-hidden">
       <header className="px-4 pt-3 pb-2 flex items-center justify-between">
         <button
           type="button"
           onClick={() => onNavigate('profile')}
-          className="w-8 h-8 flex items-center justify-center text-white"
+          className="w-8 h-8 flex items-center justify-center text-slate-900 dark:text-white"
         >
           <ArrowLeft className="w-5 h-5" />
         </button>
-        <h1 className="text-base font-display font-bold text-white">Wallet</h1>
+        <h1 className="text-base font-display font-bold text-slate-900 dark:text-white">Wallet</h1>
         <button
           type="button"
           onClick={() => setSubPanel(subPanel === 'packages' ? 'history' : 'packages')}
           aria-label="History"
-          className="w-8 h-8 flex items-center justify-center text-zinc-200 hover:text-white"
+          className="w-8 h-8 flex items-center justify-center text-slate-600 dark:text-zinc-200 hover:text-slate-900 dark:hover:text-white"
         >
           <History className="w-4 h-4" />
         </button>
       </header>
 
       <div className="flex-1 overflow-y-auto px-3.5 pb-4 space-y-3.5 no-scrollbar">
-        {/* My Coins Balance Hero Card */}
         <div className="vm-card-gold rounded-2xl p-4 space-y-3">
           <div className="flex items-center justify-between">
             <div>
-              <div className="text-xs font-medium text-zinc-300">My Coins</div>
+              <div className="text-xs font-medium text-slate-600 dark:text-zinc-300">My Coins</div>
               <div className="mt-1 flex items-center gap-2">
                 <CoinIcon className="w-7 h-7" />
-                <span className="text-[28px] font-display font-black text-white leading-none font-mono-num">
+                <span className="text-[28px] font-display font-black text-slate-900 dark:text-white leading-none font-mono-num">
                   {coins.toLocaleString()}
                 </span>
               </div>
@@ -384,14 +440,13 @@ export const WalletScreen: React.FC<WalletProps> = ({
 
           <button
             type="button"
-            onClick={() => handleTopUp(COIN_PACKAGES[2])}
+            onClick={() => handleTopUp(coinPackages[2] || coinPackages[0])}
             className="w-full h-10 rounded-full vm-gloss-red font-bold text-sm text-white tracking-wide"
           >
             Top Up
           </button>
         </div>
 
-        {/* 4 Quick Action Buttons */}
         <div className="grid grid-cols-4 gap-2 text-center">
           {[
             {
@@ -430,10 +485,10 @@ export const WalletScreen: React.FC<WalletProps> = ({
                 onClick={act.onClick}
                 className="flex flex-col items-center gap-1.5 group"
               >
-                <div className="w-11 h-11 rounded-full vm-gloss-dark-btn flex items-center justify-center text-[#FFE07D] group-hover:brightness-125">
+                <div className="w-11 h-11 rounded-full vm-gloss-dark-btn flex items-center justify-center text-amber-600 dark:text-[#FFE07D] group-hover:brightness-110">
                   <Icon className="w-4 h-4" />
                 </div>
-                <span className="text-[10px] font-medium text-zinc-300 whitespace-nowrap">
+                <span className="text-[10px] font-medium text-slate-600 dark:text-zinc-300 whitespace-nowrap">
                   {act.label}
                 </span>
               </button>
@@ -444,11 +499,11 @@ export const WalletScreen: React.FC<WalletProps> = ({
         {subPanel === 'packages' ? (
           <>
             <div className="flex items-center justify-between pt-1">
-              <h2 className="text-sm font-display font-bold text-white">Coin Packages</h2>
+              <h2 className="text-sm font-display font-bold text-slate-900 dark:text-white">Coin Packages</h2>
               <button
                 type="button"
                 onClick={() => setSubPanel('history')}
-                className="text-xs text-zinc-300 hover:text-white inline-flex items-center gap-0.5"
+                className="text-xs text-slate-600 dark:text-zinc-300 hover:text-slate-900 dark:hover:text-white inline-flex items-center gap-0.5"
               >
                 <span>All</span>
                 <ChevronRight className="w-3.5 h-3.5" />
@@ -456,7 +511,7 @@ export const WalletScreen: React.FC<WalletProps> = ({
             </div>
 
             <div className="space-y-2.5">
-              {COIN_PACKAGES.map((pkg) => (
+              {coinPackages.map((pkg) => (
                 <div
                   key={pkg.id}
                   className="vm-card rounded-2xl px-3.5 py-2.5 flex items-center justify-between"
@@ -464,11 +519,11 @@ export const WalletScreen: React.FC<WalletProps> = ({
                   <div className="flex items-center gap-3">
                     <CoinIcon className="w-6 h-6" />
                     <div>
-                      <div className="text-xs font-bold text-white font-mono-num">
+                      <div className="text-xs font-bold text-slate-900 dark:text-white font-mono-num">
                         {pkg.label}
                       </div>
                       {pkg.bonus && (
-                        <div className="text-[10px] text-[#F5B82E]">{pkg.bonus}</div>
+                        <div className="text-[10px] text-amber-600 dark:text-[#F5B82E]">{pkg.bonus}</div>
                       )}
                     </div>
                   </div>
@@ -486,11 +541,11 @@ export const WalletScreen: React.FC<WalletProps> = ({
         ) : (
           <div className="space-y-2.5">
             <div className="flex items-center justify-between pt-1">
-              <h2 className="text-sm font-display font-bold text-white">Recent Transactions</h2>
+              <h2 className="text-sm font-display font-bold text-slate-900 dark:text-white">Recent Transactions</h2>
               <button
                 type="button"
                 onClick={() => setSubPanel('packages')}
-                className="text-xs text-[#F5B82E]"
+                className="text-xs text-amber-600 dark:text-[#F5B82E]"
               >
                 Packages
               </button>
@@ -501,12 +556,12 @@ export const WalletScreen: React.FC<WalletProps> = ({
                 className="vm-card rounded-2xl px-3.5 py-2.5 flex items-center justify-between"
               >
                 <div>
-                  <div className="text-xs font-semibold text-white">{tx.title}</div>
-                  <div className="text-[10px] text-zinc-400">{tx.time}</div>
+                  <div className="text-xs font-semibold text-slate-900 dark:text-white">{tx.title}</div>
+                  <div className="text-[10px] text-slate-500 dark:text-zinc-400">{tx.time}</div>
                 </div>
                 <span
                   className={`text-xs font-bold font-mono-num ${
-                    tx.amount >= 0 ? 'text-emerald-400' : 'text-[#FF4657]'
+                    tx.amount >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-[#FF4657]'
                   }`}
                 >
                   {tx.amount >= 0 ? `+${tx.amount}` : tx.amount}
@@ -582,39 +637,37 @@ export const VipScreen: React.FC<{
   };
 
   return (
-    <div className="relative flex-1 flex flex-col bg-[#060204] overflow-hidden">
+    <div className="relative flex-1 flex flex-col vm-bg-app overflow-hidden">
       <header className="px-4 pt-3 pb-2 flex items-center justify-between">
         <button
           type="button"
           onClick={() => onNavigate('profile')}
-          className="w-8 h-8 flex items-center justify-center text-white"
+          className="w-8 h-8 flex items-center justify-center text-slate-900 dark:text-white"
         >
           <ArrowLeft className="w-5 h-5" />
         </button>
-        <h1 className="text-base font-display font-bold text-white">VIP & Levels</h1>
+        <h1 className="text-base font-display font-bold text-slate-900 dark:text-white">VIP & Levels</h1>
         <span className="px-2.5 py-0.5 rounded-full vm-gloss-gold text-[10px] font-black">
           VIP {vipLevel}
         </span>
       </header>
 
       <div className="flex-1 overflow-y-auto px-4 pb-4 space-y-4 no-scrollbar">
-        {/* Royal Crown Hero */}
         <div className="vm-card-gold rounded-3xl p-5 flex flex-col items-center text-center relative overflow-hidden">
           <CrownIcon className="w-16 h-11" />
-          <h2 className="mt-2 text-lg font-display font-extrabold text-[#FFE07D]">
+          <h2 className="mt-2 text-lg font-display font-extrabold text-amber-700 dark:text-[#FFE07D]">
             {activeTier.title}
           </h2>
-          <p className="text-[11px] text-zinc-300 mt-0.5">
-            Current Balance: <span className="text-[#F5B82E] font-bold font-mono-num">{coins.toLocaleString()} Coins</span>
+          <p className="text-[11px] text-slate-600 dark:text-zinc-300 mt-0.5">
+            Current Balance: <span className="text-amber-600 dark:text-[#F5B82E] font-bold font-mono-num">{coins.toLocaleString()} Coins</span>
           </p>
 
-          {/* Level Progress Bar */}
           <div className="w-full mt-3.5">
-            <div className="flex justify-between text-[10px] text-zinc-300 mb-1">
+            <div className="flex justify-between text-[10px] text-slate-600 dark:text-zinc-300 mb-1">
               <span>Current: VIP {vipLevel}</span>
               <span>Target: VIP {activeTier.level}</span>
             </div>
-            <div className="h-2 rounded-full bg-black/70 border border-white/20 overflow-hidden">
+            <div className="h-2 rounded-full bg-slate-200 dark:bg-black/70 border border-slate-300 dark:border-white/20 overflow-hidden">
               <div
                 className="h-full bg-gradient-to-r from-[#E50914] to-[#FFD166]"
                 style={{ width: `${Math.min(100, (vipLevel / 5) * 100)}%` }}
@@ -623,7 +676,6 @@ export const VipScreen: React.FC<{
           </div>
         </div>
 
-        {/* Tier Selector Pills */}
         <div className="grid grid-cols-5 gap-1.5">
           {tiers.map((t) => (
             <button
@@ -633,7 +685,7 @@ export const VipScreen: React.FC<{
               className={`py-2 rounded-xl text-[11px] font-bold transition-all ${
                 selectedTier === t.level
                   ? 'vm-gloss-gold'
-                  : 'vm-gloss-dark-btn text-zinc-300'
+                  : 'vm-gloss-dark-btn text-slate-700 dark:text-zinc-300'
               }`}
             >
               VIP {t.level}
@@ -641,11 +693,10 @@ export const VipScreen: React.FC<{
           ))}
         </div>
 
-        {/* Privileges List */}
         <div className="vm-card rounded-2xl p-4 space-y-2.5">
-          <div className="text-xs font-bold text-white">Exclusive Privileges</div>
+          <div className="text-xs font-bold text-slate-900 dark:text-white">Exclusive Privileges</div>
           {activeTier.perks.map((perk) => (
-            <div key={perk} className="flex items-center gap-2.5 text-xs text-zinc-200">
+            <div key={perk} className="flex items-center gap-2.5 text-xs text-slate-700 dark:text-zinc-200">
               <div className="w-5 h-5 rounded-full vm-gloss-red flex items-center justify-center shrink-0">
                 <Check className="w-3 h-3 text-white" />
               </div>
@@ -660,7 +711,7 @@ export const VipScreen: React.FC<{
           disabled={vipLevel >= activeTier.level}
           className={`w-full h-11 rounded-full font-extrabold text-xs tracking-wide ${
             vipLevel >= activeTier.level
-              ? 'vm-gloss-dark-btn text-zinc-400 cursor-default'
+              ? 'vm-gloss-dark-btn text-slate-400 dark:text-zinc-400 cursor-default'
               : 'vm-gloss-gold'
           }`}
         >
@@ -680,10 +731,13 @@ export const VipScreen: React.FC<{
 };
 
 export const SettingsScreen: React.FC<{
+  canOpenAdmin?: boolean;
   onNavigate: (screen: ScreenId) => void;
   onLogout: () => void;
-}> = ({ onNavigate, onLogout }) => {
+}> = ({ canOpenAdmin = false, onNavigate, onLogout }) => {
+  const { effectiveTheme, globalTheme, allowPersonalThemes, setPersonalTheme } = useTheme();
   const [activeItem, setActiveItem] = useState<string | null>(null);
+  const [showThemePicker, setShowThemePicker] = useState(false);
   const [statusToast, setStatusToast] = useState<string | null>(null);
   const [toggles, setToggles] = useState<Record<string, boolean>>({
     twoFactor: true,
@@ -745,29 +799,81 @@ export const SettingsScreen: React.FC<{
     }
   };
 
+  const activeThemeDef = getThemeDefinition(effectiveTheme);
+
   return (
-    <div className="relative flex-1 flex flex-col bg-[#060204] overflow-hidden">
-      {/* Header matching reference: < Settings Search */}
+    <div className="relative flex-1 flex flex-col vm-bg-app overflow-hidden">
       <header className="px-4 pt-3 pb-2.5 flex items-center justify-between">
         <button
           type="button"
           onClick={() => onNavigate('profile')}
-          className="w-8 h-8 flex items-center justify-center text-white"
+          className="w-8 h-8 flex items-center justify-center text-slate-900 dark:text-white"
         >
           <ArrowLeft className="w-5 h-5" />
         </button>
-        <h1 className="text-base font-display font-bold text-white">Settings</h1>
+        <h1 className="text-base font-display font-bold text-slate-900 dark:text-white">Settings</h1>
         <button
           type="button"
           onClick={() => onNavigate('discover')}
           aria-label="Search settings"
-          className="w-8 h-8 flex items-center justify-center text-zinc-200 hover:text-white"
+          className="w-8 h-8 flex items-center justify-center text-slate-600 dark:text-zinc-200 hover:text-slate-900 dark:hover:text-white"
         >
           <Search className="w-4 h-4" />
         </button>
       </header>
 
       <div className="flex-1 overflow-y-auto px-4 pb-4 space-y-2.5 no-scrollbar">
+        {/* Small Owner-Only Super Admin Entry */}
+        {canOpenAdmin && (
+          <button
+            type="button"
+            onClick={() => onNavigate('admin')}
+            className="w-full vm-card-gold rounded-2xl px-4 py-3 flex items-center justify-between hover:brightness-110 transition-all"
+          >
+            <div className="flex items-center gap-3">
+              <div className="w-8 h-8 rounded-full vm-gloss-gold flex items-center justify-center shrink-0">
+                <Shield className="w-4 h-4" />
+              </div>
+              <div className="text-left">
+                <div className="text-[13px] font-bold text-slate-900 dark:text-white">Super Admin Console</div>
+                <div className="text-[10px] text-amber-700 dark:text-[#FFE07D]">
+                  Verified Owner Controls
+                </div>
+              </div>
+            </div>
+            <ChevronRight className="w-4 h-4 text-amber-600 dark:text-[#F5B82E]" />
+          </button>
+        )}
+
+        {/* App Theme (10 Themes) Picker */}
+        <button
+          type="button"
+          onClick={() => setShowThemePicker(true)}
+          className="w-full vm-card rounded-2xl px-4 py-3 flex items-center justify-between hover:brightness-110 transition-all"
+        >
+          <div className="flex items-center gap-3">
+            <div className="w-8 h-8 rounded-full vm-gloss-red flex items-center justify-center text-white shrink-0">
+              <Palette className="w-4 h-4" />
+            </div>
+            <div className="text-left">
+              <div className="text-[13px] font-semibold text-slate-900 dark:text-white">App Theme</div>
+              <div className="text-[10px] text-slate-500 dark:text-zinc-400">
+                {activeThemeDef.name} {!allowPersonalThemes ? '· Global Locked' : ''}
+              </div>
+            </div>
+          </div>
+          <div className="flex items-center gap-1.5">
+            {activeThemeDef.swatches.map((hex, i) => (
+              <span
+                key={i}
+                className="w-3 h-3 rounded-full border border-slate-400/50 dark:border-white/40"
+                style={{ backgroundColor: hex }}
+              />
+            ))}
+            <ChevronRight className="w-4 h-4 text-slate-400 dark:text-zinc-400" />
+          </div>
+        </button>
+
         {menuItems.map((item) => {
           const Icon = item.icon;
           return (
@@ -775,15 +881,15 @@ export const SettingsScreen: React.FC<{
               key={item.id}
               type="button"
               onClick={() => setActiveItem(item.label)}
-              className="w-full vm-card rounded-2xl px-4 py-3 flex items-center justify-between hover:brightness-115 transition-all"
+              className="w-full vm-card rounded-2xl px-4 py-3 flex items-center justify-between hover:brightness-110 transition-all"
             >
               <div className="flex items-center gap-3">
                 <div className="w-8 h-8 rounded-full vm-gloss-red flex items-center justify-center text-white shrink-0">
                   <Icon className="w-4 h-4" />
                 </div>
-                <span className="text-[13px] font-semibold text-white">{item.label}</span>
+                <span className="text-[13px] font-semibold text-slate-900 dark:text-white">{item.label}</span>
               </div>
-              <ChevronRight className="w-4 h-4 text-zinc-400" />
+              <ChevronRight className="w-4 h-4 text-slate-400 dark:text-zinc-400" />
             </button>
           );
         })}
@@ -791,23 +897,108 @@ export const SettingsScreen: React.FC<{
         <button
           type="button"
           onClick={() => void handleSignOut()}
-          className="w-full mt-2 h-11 rounded-2xl vm-gloss-dark-btn border-[#ff3a4a]/60 text-xs font-bold text-[#FF4657] flex items-center justify-center gap-2 hover:brightness-115"
+          className="w-full mt-2 h-11 rounded-2xl vm-gloss-dark-btn border-red-500/40 text-xs font-bold text-[#E50914] dark:text-[#FF4657] flex items-center justify-center gap-2 hover:brightness-110"
         >
           <LogOut className="w-4 h-4" />
           <span>Sign Out</span>
         </button>
       </div>
 
+      {/* 10-Theme Picker Modal */}
+      {showThemePicker && (
+        <div className="absolute inset-0 z-40 bg-black/75 backdrop-blur-sm flex flex-col justify-end">
+          <div className="rounded-t-3xl vm-modal-sheet border-t p-5 space-y-3.5 max-h-[82%] flex flex-col">
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 className="text-sm font-display font-bold text-slate-900 dark:text-white">
+                  Choose App Theme (10 Themes)
+                </h2>
+                <p className="text-[10px] text-slate-500 dark:text-zinc-400">
+                  Global Default: {getThemeDefinition(globalTheme).name}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowThemePicker(false)}
+                className="w-8 h-8 rounded-full vm-gloss-dark-btn flex items-center justify-center"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {!allowPersonalThemes && (
+              <div className="p-2.5 rounded-xl bg-amber-500/15 border border-amber-500/40 text-[11px] text-amber-800 dark:text-amber-200 flex items-center gap-2">
+                <Lock className="w-4 h-4 shrink-0" />
+                <span>Personal theme selection is currently locked by the platform owner.</span>
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 gap-2 overflow-y-auto no-scrollbar pr-0.5">
+              {VIDMATE_THEMES.map((theme) => {
+                const selected = effectiveTheme === theme.id;
+                return (
+                  <button
+                    key={theme.id}
+                    type="button"
+                    disabled={!allowPersonalThemes}
+                    onClick={async () => {
+                      const res = await setPersonalTheme(theme.id);
+                      if (!res.ok) {
+                        notify(res.error || 'Theme locked by administrator');
+                        return;
+                      }
+                      notify(`Theme switched to ${theme.name}`);
+                    }}
+                    className={`p-2.5 rounded-2xl border text-left transition-all ${
+                      selected
+                        ? 'border-[var(--vm-primary-bright)] bg-[var(--vm-primary)]/10'
+                        : 'border-slate-200 dark:border-white/10'
+                    } ${!allowPersonalThemes ? 'opacity-60 cursor-not-allowed' : 'hover:brightness-110'}`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-1">
+                        {theme.swatches.map((hex, i) => (
+                          <span
+                            key={i}
+                            className="w-3.5 h-3.5 rounded-full border border-slate-400/50 dark:border-white/40"
+                            style={{ backgroundColor: hex }}
+                          />
+                        ))}
+                      </div>
+                      {selected && <Check className="w-3.5 h-3.5 text-[var(--vm-primary-bright)]" />}
+                    </div>
+                    <div className="mt-1.5 text-xs font-bold text-slate-900 dark:text-white">
+                      {theme.name}
+                    </div>
+                    <div className="text-[9px] text-slate-500 dark:text-zinc-400 truncate">
+                      {theme.subtitle}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowThemePicker(false)}
+              className="w-full h-10 rounded-full vm-gloss-red font-bold text-xs text-white shrink-0"
+            >
+              Done
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Interactive Settings Detail Modal */}
       {activeItem && (
         <div className="absolute inset-0 z-40 bg-black/75 backdrop-blur-sm flex flex-col justify-end">
-          <div className="rounded-t-3xl bg-[#110408] border-t border-[#ff3a4a]/60 p-5 space-y-4">
+          <div className="rounded-t-3xl vm-modal-sheet border-t p-5 space-y-4">
             <div className="flex items-center justify-between">
-              <h2 className="text-sm font-display font-bold text-white">{activeItem}</h2>
+              <h2 className="text-sm font-display font-bold text-slate-900 dark:text-white">{activeItem}</h2>
               <button
                 type="button"
                 onClick={() => setActiveItem(null)}
-                className="w-8 h-8 rounded-full bg-white/10 flex items-center justify-center text-white"
+                className="w-8 h-8 rounded-full vm-gloss-dark-btn flex items-center justify-center"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -815,16 +1006,16 @@ export const SettingsScreen: React.FC<{
 
             {activeItem === 'Account & Security' && (
               <div className="vm-card rounded-2xl p-3 space-y-2">
-                <div className="text-xs text-zinc-300">
+                <div className="text-xs text-slate-600 dark:text-zinc-300">
                   Signed in as:{' '}
-                  <span className="font-bold text-white">
+                  <span className="font-bold text-slate-900 dark:text-white">
                     {auth.currentUser?.email || auth.currentUser?.phoneNumber || 'Guest Session'}
                   </span>
                 </div>
                 <div className="flex items-center justify-between text-[11px]">
-                  <span className="text-zinc-400">
+                  <span className="text-slate-500 dark:text-zinc-400">
                     Email Verified:{' '}
-                    <strong className={auth.currentUser?.emailVerified ? 'text-emerald-400' : 'text-amber-300'}>
+                    <strong className={auth.currentUser?.emailVerified ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-300'}>
                       {auth.currentUser?.emailVerified ? 'Verified' : 'Pending / N/A'}
                     </strong>
                   </span>
@@ -853,14 +1044,14 @@ export const SettingsScreen: React.FC<{
               ].map((opt) => (
                 <div
                   key={opt.key}
-                  className="flex items-center justify-between py-1.5 border-b border-white/10"
+                  className="flex items-center justify-between py-1.5 border-b vm-divider"
                 >
-                  <span className="text-xs text-zinc-200">{opt.label}</span>
+                  <span className="text-xs text-slate-700 dark:text-zinc-200">{opt.label}</span>
                   <button
                     type="button"
                     onClick={() => toggleKey(opt.key)}
                     className={`w-11 h-6 rounded-full p-0.5 transition-colors ${
-                      toggles[opt.key] ? 'bg-[#E50914]' : 'bg-zinc-700'
+                      toggles[opt.key] ? 'bg-[var(--vm-primary)]' : 'bg-slate-400 dark:bg-zinc-700'
                     }`}
                   >
                     <div

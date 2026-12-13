@@ -45,6 +45,7 @@ import {
   Pencil,
   Square,
   Clock,
+  Flag,
 } from 'lucide-react';
 import {
   CallRecord,
@@ -83,6 +84,7 @@ import {
   sendInboxMessageApi,
   ServerUserProfile,
   startDmThreadApi,
+  submitReportApi,
   toggleFollowApi,
   updateProfileApi,
   uploadProfileMediaApi,
@@ -95,6 +97,7 @@ const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
 interface ProfileProps {
   user: UserProfile;
   viewingUserId?: string | null;
+  canOpenAdmin?: boolean;
   videos: VideoPost[];
   coins: number;
   onUpdateProfile: (updates: Partial<UserProfile>) => void;
@@ -114,6 +117,7 @@ const COUNTRY_OPTIONS = [
 export const ProfileScreen: React.FC<ProfileProps> = ({
   user,
   viewingUserId,
+  canOpenAdmin = false,
   videos,
   coins,
   onUpdateProfile,
@@ -138,6 +142,9 @@ export const ProfileScreen: React.FC<ProfileProps> = ({
   const [coverStudioOpen, setCoverStudioOpen] = useState(false);
   const [previewCoverId, setPreviewCoverId] = useState<ProfileCoverId>(user.coverId);
   const [copiedId, setCopiedId] = useState(false);
+  const [reportModalOpen, setReportModalOpen] = useState(false);
+  const [reportReason, setReportReason] = useState('');
+  const [reportingSubmitting, setReportingSubmitting] = useState(false);
 
   const [activeModal, setActiveModal] = useState<
     | null
@@ -432,7 +439,7 @@ export const ProfileScreen: React.FC<ProfileProps> = ({
       : profileVideos;
 
   return (
-    <div className="relative flex-1 flex flex-col bg-[#060204] overflow-y-auto no-scrollbar">
+    <div className="relative flex-1 flex flex-col vm-bg-app overflow-y-auto no-scrollbar">
       {/* Top Bar */}
       <header className="relative z-20 px-4 pt-3 flex items-center justify-between">
         <button
@@ -445,12 +452,23 @@ export const ProfileScreen: React.FC<ProfileProps> = ({
             }
           }}
           aria-label="Back"
-          className="w-8 h-8 flex items-center justify-center text-white"
+          className="w-8 h-8 rounded-full bg-black/45 flex items-center justify-center text-white"
         >
           <ArrowLeft className="w-5 h-5" />
         </button>
 
         <div className="flex items-center gap-1.5">
+          {isOwnProfile && canOpenAdmin && (
+            <button
+              type="button"
+              onClick={() => onNavigate('admin')}
+              aria-label="Super Admin"
+              title="Super Admin Console"
+              className="w-8 h-8 rounded-full bg-black/55 border border-[#F5B82E]/70 flex items-center justify-center text-[#FFE07D] hover:brightness-125"
+            >
+              <Shield className="w-4 h-4" />
+            </button>
+          )}
           {isOwnProfile && (
             <button
               type="button"
@@ -571,37 +589,37 @@ export const ProfileScreen: React.FC<ProfileProps> = ({
             </div>
 
             <div className="relative z-10 mt-3.5 flex items-center gap-1.5">
-              <h1 className="text-[18px] font-display font-bold text-white">{profile.name}</h1>
+              <h1 className="text-[18px] font-display font-bold text-slate-900 dark:text-white">{profile.name}</h1>
               {profile.verified && <VerifiedBadge className="w-4 h-4" />}
               <span className="text-sm" title={profile.countryName}>
                 {profile.countryFlag}
               </span>
             </div>
 
-            <div className="relative z-10 text-xs text-[#FFE07D] font-medium mt-0.5">
+            <div className="relative z-10 text-xs text-amber-700 dark:text-[#FFE07D] font-medium mt-0.5">
               {profile.handle}
             </div>
 
             <button
               type="button"
               onClick={handleCopyUserId}
-              className="relative z-10 text-xs text-zinc-300 font-mono-num mt-0.5 inline-flex items-center gap-1.5 hover:text-white"
+              className="relative z-10 text-xs text-slate-600 dark:text-zinc-300 font-mono-num mt-0.5 inline-flex items-center gap-1.5 hover:text-slate-900 dark:hover:text-white"
             >
               <span>ID : {profile.id || 'Not assigned'}</span>
               {copiedId ? (
-                <Check className="w-3 h-3 text-emerald-400" />
+                <Check className="w-3 h-3 text-emerald-500 dark:text-emerald-400" />
               ) : (
-                <Copy className="w-3 h-3 text-zinc-400" />
+                <Copy className="w-3 h-3 text-slate-400 dark:text-zinc-400" />
               )}
             </button>
 
             {profile.bio && (
-              <p className="relative z-10 mt-1 px-6 text-center text-[11px] text-zinc-300">
+              <p className="relative z-10 mt-1 px-6 text-center text-[11px] text-slate-600 dark:text-zinc-300">
                 {profile.bio}
               </p>
             )}
 
-            {/* Earned Badges Only (zero fake hardcoded badges) */}
+            {/* Earned Badges Only */}
             {(profile.level > 0 || profile.badges.length > 0) && (
               <div className="relative z-10 mt-2 px-4 flex flex-wrap items-center justify-center gap-1">
                 {profile.level > 0 && (
@@ -623,55 +641,55 @@ export const ProfileScreen: React.FC<ProfileProps> = ({
             {/* Real Profile Statistics */}
             <div className="relative z-10 mt-3 w-full px-4 grid grid-cols-4 gap-1 text-center">
               <button type="button" onClick={() => setActiveModal('followers')}>
-                <div className="text-sm font-extrabold text-white font-mono-num">
+                <div className="text-sm font-extrabold text-slate-900 dark:text-white font-mono-num">
                   {profile.followersCount}
                 </div>
-                <div className="text-[10px] text-zinc-400">Followers</div>
+                <div className="text-[10px] text-slate-500 dark:text-zinc-400">Followers</div>
               </button>
               <button type="button" onClick={() => setActiveModal('following')}>
-                <div className="text-sm font-extrabold text-white font-mono-num">
+                <div className="text-sm font-extrabold text-slate-900 dark:text-white font-mono-num">
                   {profile.followingCount}
                 </div>
-                <div className="text-[10px] text-zinc-400">Following</div>
+                <div className="text-[10px] text-slate-500 dark:text-zinc-400">Following</div>
               </button>
               <div>
-                <div className="text-sm font-extrabold text-white font-mono-num">
+                <div className="text-sm font-extrabold text-slate-900 dark:text-white font-mono-num">
                   {profile.likesDisplay || '0'}
                 </div>
-                <div className="text-[10px] text-zinc-400">Likes</div>
+                <div className="text-[10px] text-slate-500 dark:text-zinc-400">Likes</div>
               </div>
               <div>
-                <div className="text-sm font-extrabold text-white font-mono-num">
+                <div className="text-sm font-extrabold text-slate-900 dark:text-white font-mono-num">
                   {profile.videosCount}
                 </div>
-                <div className="text-[10px] text-zinc-400">Videos</div>
+                <div className="text-[10px] text-slate-500 dark:text-zinc-400">Videos</div>
               </div>
             </div>
 
-            <div className="relative z-10 mt-2 w-full px-4 grid grid-cols-4 gap-1 text-center py-2 mx-4 rounded-2xl bg-black/45 border border-white/10 max-w-[356px]">
+            <div className="relative z-10 mt-2 w-full px-4 grid grid-cols-4 gap-1 text-center py-2 mx-4 rounded-2xl vm-card max-w-[356px]">
               <div>
-                <div className="text-xs font-bold text-[#FFE07D] font-mono-num">
+                <div className="text-xs font-bold text-amber-600 dark:text-[#FFE07D] font-mono-num">
                   {profile.visitorsCount.toLocaleString()}
                 </div>
-                <div className="text-[9px] text-zinc-400">Visitors</div>
+                <div className="text-[9px] text-slate-500 dark:text-zinc-400">Visitors</div>
               </div>
               <div>
-                <div className="text-xs font-bold text-[#FFE07D] font-mono-num">
+                <div className="text-xs font-bold text-amber-600 dark:text-[#FFE07D] font-mono-num">
                   {profile.profilePoints.toLocaleString()}
                 </div>
-                <div className="text-[9px] text-zinc-400">Points</div>
+                <div className="text-[9px] text-slate-500 dark:text-zinc-400">Points</div>
               </div>
               <div>
-                <div className="text-xs font-bold text-purple-300 font-mono-num">
+                <div className="text-xs font-bold text-purple-600 dark:text-purple-300 font-mono-num">
                   Lv.{profile.wealthLevel}
                 </div>
-                <div className="text-[9px] text-zinc-400">Wealth</div>
+                <div className="text-[9px] text-slate-500 dark:text-zinc-400">Wealth</div>
               </div>
               <div>
-                <div className="text-xs font-bold text-pink-300 font-mono-num">
+                <div className="text-xs font-bold text-pink-600 dark:text-pink-300 font-mono-num">
                   Lv.{profile.charmLevel}
                 </div>
-                <div className="text-[9px] text-zinc-400">Charm</div>
+                <div className="text-[9px] text-slate-500 dark:text-zinc-400">Charm</div>
               </div>
             </div>
 
@@ -692,7 +710,7 @@ export const ProfileScreen: React.FC<ProfileProps> = ({
                     setEditError(null);
                     setEditing(true);
                   }}
-                  className="flex-1 h-9 rounded-full vm-gloss-dark-btn text-xs font-bold text-white hover:brightness-110"
+                  className="flex-1 h-9 rounded-full vm-gloss-dark-btn text-xs font-bold hover:brightness-110"
                 >
                   Edit Profile
                 </button>
@@ -700,7 +718,7 @@ export const ProfileScreen: React.FC<ProfileProps> = ({
                   type="button"
                   onClick={() => onNavigate('settings')}
                   aria-label="Settings"
-                  className="w-9 h-9 rounded-xl vm-gloss-dark-btn flex items-center justify-center text-white shrink-0"
+                  className="w-9 h-9 rounded-xl vm-gloss-dark-btn flex items-center justify-center shrink-0"
                 >
                   <Settings className="w-4 h-4" />
                 </button>
@@ -728,7 +746,7 @@ export const ProfileScreen: React.FC<ProfileProps> = ({
                     }
                   }}
                   className={`flex-1 h-9 rounded-full text-xs font-bold ${
-                    isFollowingViewed ? 'vm-gloss-dark-btn text-zinc-200' : 'vm-gloss-red text-white'
+                    isFollowingViewed ? 'vm-gloss-dark-btn' : 'vm-gloss-red text-white'
                   }`}
                 >
                   {isFollowingViewed ? 'Following' : '+ Follow'}
@@ -746,6 +764,18 @@ export const ProfileScreen: React.FC<ProfileProps> = ({
                 >
                   <MessageCircle className="w-3.5 h-3.5" />
                   <span>Message</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setReportReason('');
+                    setReportModalOpen(true);
+                  }}
+                  aria-label="Report User"
+                  title="Report User"
+                  className="w-9 h-9 rounded-xl vm-gloss-dark-btn flex items-center justify-center text-red-500 shrink-0"
+                >
+                  <Flag className="w-4 h-4" />
                 </button>
               </div>
             )}
@@ -814,7 +844,7 @@ export const ProfileScreen: React.FC<ProfileProps> = ({
           </div>
 
           {/* 5 Profile Tabs */}
-          <div className="mt-3 px-2 border-b border-white/10 flex items-center justify-around">
+          <div className="mt-3 px-2 border-b vm-divider flex items-center justify-around">
             {(['Videos', 'Live', 'Liked', 'Saved', 'Watched'] as const).map((tab) => {
               const active = activeTab === tab;
               return (
@@ -823,12 +853,12 @@ export const ProfileScreen: React.FC<ProfileProps> = ({
                   type="button"
                   onClick={() => setActiveTab(tab)}
                   className={`relative py-2.5 px-2 text-[11px] font-bold whitespace-nowrap transition-colors ${
-                    active ? 'text-white' : 'text-zinc-400 hover:text-zinc-200'
+                    active ? 'text-slate-900 dark:text-white' : 'text-slate-500 dark:text-zinc-400 hover:text-slate-800 dark:hover:text-zinc-200'
                   }`}
                 >
                   {tab}
                   {active && (
-                    <span className="absolute left-1/2 -translate-x-1/2 bottom-0 w-9 h-[2.5px] rounded-full bg-[#FF2436] shadow-[0_0_8px_#FF2436]" />
+                    <span className="absolute left-1/2 -translate-x-1/2 bottom-0 w-9 h-[2.5px] rounded-full bg-[var(--vm-primary-bright)] shadow-[0_0_8px_var(--vm-primary-bright)]" />
                   )}
                 </button>
               );
@@ -1338,6 +1368,7 @@ interface InboxProps {
   onMarkAllRead: () => void;
   onRecordCall: (record: CallRecord, deduct50AudioPoints: boolean) => void;
   onSpendGiftInChat: (gift: GiftItem) => boolean;
+  giftsCatalog?: GiftItem[];
   onNavigate: (screen: ScreenId) => void;
 }
 
@@ -1359,6 +1390,7 @@ export const InboxScreen: React.FC<InboxProps> = ({
   onMarkAllRead,
   onRecordCall,
   onSpendGiftInChat,
+  giftsCatalog,
   onNavigate,
 }) => {
   const [activeTab, setActiveTab] = useState<
@@ -1839,8 +1871,8 @@ export const InboxScreen: React.FC<InboxProps> = ({
   // ONE-TO-ONE PRIVATE CHAT VIEW (with Reply, Edit, Delete, Real Voice Recording)
   if (activeThread) {
     return (
-      <div className="relative flex-1 flex flex-col bg-[#060204] overflow-hidden">
-        <header className="px-3 pt-3 pb-2.5 flex items-center justify-between border-b border-[#ff3a4a]/25">
+      <div className="relative flex-1 flex flex-col vm-bg-app overflow-hidden">
+        <header className="px-3 pt-3 pb-2.5 flex items-center justify-between border-b vm-divider">
           <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
@@ -1849,7 +1881,7 @@ export const InboxScreen: React.FC<InboxProps> = ({
                 setReplyingTo(null);
                 setEditingMsgId(null);
               }}
-              className="w-8 h-8 flex items-center justify-center text-white shrink-0"
+              className="w-8 h-8 flex items-center justify-center text-slate-900 dark:text-white shrink-0"
             >
               <ArrowLeft className="w-5 h-5" />
             </button>
@@ -1861,7 +1893,7 @@ export const InboxScreen: React.FC<InboxProps> = ({
             />
             <div className="min-w-0">
               <div className="flex items-center gap-1">
-                <span className="text-sm font-bold text-white truncate">
+                <span className="text-sm font-bold text-slate-900 dark:text-white truncate">
                   {activeThread.name}
                 </span>
                 {activeThread.verified && <VerifiedBadge className="w-3.5 h-3.5" />}
@@ -2103,8 +2135,8 @@ export const InboxScreen: React.FC<InboxProps> = ({
         )}
 
         {showGiftTray && (
-          <div className="px-4 py-2.5 border-t border-white/10 grid grid-cols-4 gap-2 bg-[#110408]">
-            {STORE_GIFTS.slice(0, 4).map((g) => (
+          <div className="px-4 py-2.5 border-t vm-divider grid grid-cols-4 gap-2 vm-modal-sheet">
+            {(giftsCatalog && giftsCatalog.length > 0 ? giftsCatalog : STORE_GIFTS).slice(0, 8).map((g) => (
               <button
                 key={g.id}
                 type="button"
@@ -2123,7 +2155,7 @@ export const InboxScreen: React.FC<InboxProps> = ({
                 className="vm-card rounded-xl p-1.5 flex flex-col items-center"
               >
                 <GiftArtwork id={g.art} className="w-7 h-7" />
-                <span className="text-[9px] text-white mt-0.5">{g.name}</span>
+                <span className="text-[9px] text-slate-900 dark:text-white mt-0.5 truncate w-full text-center">{g.name}</span>
               </button>
             ))}
           </div>
@@ -2239,18 +2271,18 @@ export const InboxScreen: React.FC<InboxProps> = ({
   });
 
   return (
-    <div className="relative flex-1 flex flex-col bg-[#060204] overflow-hidden">
+    <div className="relative flex-1 flex flex-col vm-bg-app overflow-hidden">
       <header className="px-4 pt-3 pb-2 flex items-center justify-between">
         <button
           type="button"
           onClick={() => onNavigate('home')}
-          className="w-8 h-8 flex items-center justify-center text-white"
+          className="w-8 h-8 flex items-center justify-center text-slate-900 dark:text-white"
         >
           <ArrowLeft className="w-5 h-5" />
         </button>
-        <h1 className="text-base font-display font-bold text-white">Inbox</h1>
+        <h1 className="text-base font-display font-bold text-slate-900 dark:text-white">Inbox</h1>
         <div className="flex items-center gap-1.5">
-          <span className="px-2 py-0.5 rounded-full vm-gloss-dark-btn text-[10px] font-bold text-[#FFE07D] font-mono-num">
+          <span className="px-2 py-0.5 rounded-full vm-gloss-dark-btn text-[10px] font-bold text-amber-600 dark:text-[#FFE07D] font-mono-num">
             {profilePoints.toLocaleString()} pts
           </span>
           <button
@@ -2272,7 +2304,7 @@ export const InboxScreen: React.FC<InboxProps> = ({
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search messages, calls, alerts..."
-            className="w-full h-9 rounded-full vm-input pl-9 pr-3 text-xs text-white placeholder:text-zinc-500"
+            className="w-full h-9 rounded-full vm-input pl-9 pr-3 text-xs placeholder:text-slate-400 dark:placeholder:text-zinc-500"
           />
         </div>
 
@@ -2285,7 +2317,7 @@ export const InboxScreen: React.FC<InboxProps> = ({
               className={`px-3 py-1 rounded-full text-[11px] font-bold whitespace-nowrap transition-all ${
                 activeTab === tab
                   ? 'vm-gloss-red text-white'
-                  : 'vm-gloss-dark-btn text-zinc-300'
+                  : 'vm-gloss-dark-btn text-slate-700 dark:text-zinc-300'
               }`}
             >
               {tab}
@@ -2616,20 +2648,20 @@ export const NotificationsScreen: React.FC<NotificationsProps> = ({
   };
 
   return (
-    <div className="flex-1 flex flex-col bg-[#060204] overflow-hidden">
+    <div className="flex-1 flex flex-col vm-bg-app overflow-hidden">
       <header className="px-4 pt-3 pb-2.5 flex items-center justify-between">
         <button
           type="button"
           onClick={() => onNavigate('inbox')}
-          className="w-8 h-8 flex items-center justify-center text-white"
+          className="w-8 h-8 flex items-center justify-center text-slate-900 dark:text-white"
         >
           <ArrowLeft className="w-5 h-5" />
         </button>
-        <h1 className="text-base font-display font-bold text-white">Notifications</h1>
+        <h1 className="text-base font-display font-bold text-slate-900 dark:text-white">Notifications</h1>
         <button
           type="button"
           onClick={onMarkAllRead}
-          className="text-[11px] font-semibold text-[#F5B82E] hover:underline"
+          className="text-[11px] font-semibold text-amber-600 dark:text-[#F5B82E] hover:underline"
         >
           Read All
         </button>
@@ -2644,7 +2676,7 @@ export const NotificationsScreen: React.FC<NotificationsProps> = ({
             className={`px-3.5 py-1 rounded-full text-[11px] font-bold whitespace-nowrap ${
               filter === tab
                 ? 'vm-gloss-red text-white'
-                : 'vm-gloss-dark-btn text-zinc-300'
+                : 'vm-gloss-dark-btn text-slate-700 dark:text-zinc-300'
             }`}
           >
             {tab}
@@ -2654,7 +2686,7 @@ export const NotificationsScreen: React.FC<NotificationsProps> = ({
 
       <div className="flex-1 overflow-y-auto px-4 pb-4 space-y-2.5 no-scrollbar">
         {visible.length === 0 ? (
-          <div className="vm-card rounded-2xl p-6 text-center text-xs text-zinc-400">
+          <div className="vm-card rounded-2xl p-6 text-center text-xs text-slate-500 dark:text-zinc-400">
             No notifications yet.
           </div>
         ) : (
@@ -2665,7 +2697,7 @@ export const NotificationsScreen: React.FC<NotificationsProps> = ({
               <div
                 key={item.id}
                 className={`vm-card rounded-2xl p-3 flex items-center gap-3 ${
-                  item.unread ? 'border-[#ff3a4a]/80' : ''
+                  item.unread ? 'border-[var(--vm-primary-bright)]' : ''
                 }`}
               >
                 <div className="relative shrink-0">
@@ -2689,11 +2721,11 @@ export const NotificationsScreen: React.FC<NotificationsProps> = ({
                 </div>
 
                 <div className="flex-1 min-w-0">
-                  <p className="text-xs text-zinc-200 leading-snug">
-                    <span className="font-bold text-white">{item.actor} </span>
+                  <p className="text-xs text-slate-700 dark:text-zinc-200 leading-snug">
+                    <span className="font-bold text-slate-900 dark:text-white">{item.actor} </span>
                     {item.text}
                   </p>
-                  <span className="text-[10px] text-zinc-400">{item.time}</span>
+                  <span className="text-[10px] text-slate-500 dark:text-zinc-400">{item.time}</span>
                 </div>
               </div>
             );

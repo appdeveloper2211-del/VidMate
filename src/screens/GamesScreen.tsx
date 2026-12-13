@@ -102,29 +102,29 @@ export const GamesScreen: React.FC<GamesScreenProps> = ({
   const insufficientBalance = coins < 10;
 
   return (
-    <div className="relative flex-1 flex flex-col bg-[#060204] overflow-hidden">
+    <div className="relative flex-1 flex flex-col vm-bg-app overflow-hidden">
       {/* HEADER */}
-      <header className="px-4 pt-3 pb-2 flex items-center justify-between gap-2 border-b border-[#ff3a4a]/25">
+      <header className="px-4 pt-3 pb-2 flex items-center justify-between gap-2 border-b vm-divider">
         <button
           type="button"
           onClick={() => onNavigate('home')}
           aria-label="Back to Home"
-          className="w-8 h-8 flex items-center justify-center text-white"
+          className="w-8 h-8 flex items-center justify-center text-slate-900 dark:text-white"
         >
           <ArrowLeft className="w-5 h-5" />
         </button>
 
         <div className="text-center">
-          <h1 className="text-base font-display font-extrabold text-white tracking-tight">
+          <h1 className="text-base font-display font-extrabold text-slate-900 dark:text-white tracking-tight">
             VidMate Games
           </h1>
-          <p className="text-[10px] text-[#FFE07D]">Play with Coins · Instant Rewards</p>
+          <p className="text-[10px] text-amber-600 dark:text-[#FFE07D]">Play with Coins · Instant Rewards</p>
         </div>
 
         <button
           type="button"
           onClick={() => onNavigate('wallet')}
-          className="px-2.5 py-1 rounded-full vm-gloss-dark-btn text-[11px] font-bold text-[#F5B82E] flex items-center gap-1 font-mono-num"
+          className="px-2.5 py-1 rounded-full vm-gloss-dark-btn text-[11px] font-bold text-amber-600 dark:text-[#F5B82E] flex items-center gap-1 font-mono-num"
         >
           <CoinIcon className="w-3.5 h-3.5" />
           <span>{coins.toLocaleString()}</span>
@@ -192,8 +192,8 @@ export const GamesScreen: React.FC<GamesScreenProps> = ({
                   active ? 'vm-card-gold' : 'vm-card hover:brightness-110'
                 }`}
               >
-                <Icon className={`w-5 h-5 ${active ? 'text-[#FFE07D]' : 'text-[#FF4657]'}`} />
-                <span className="text-[11px] font-bold text-white">{g.label}</span>
+                <Icon className={`w-5 h-5 ${active ? 'text-amber-600 dark:text-[#FFE07D]' : 'text-[#FF4657]'}`} />
+                <span className="text-[11px] font-bold text-slate-900 dark:text-white">{g.label}</span>
               </button>
             );
           })}
@@ -202,8 +202,8 @@ export const GamesScreen: React.FC<GamesScreenProps> = ({
         {/* WAGER SELECTOR */}
         <div className="vm-card rounded-2xl p-3 space-y-2">
           <div className="flex items-center justify-between text-xs">
-            <span className="font-bold text-white">Select Coin Wager</span>
-            <span className="font-bold text-[#FFE07D] font-mono-num">
+            <span className="font-bold text-slate-900 dark:text-white">Select Coin Wager</span>
+            <span className="font-bold text-amber-600 dark:text-[#FFE07D] font-mono-num">
               Bet: {bet.toLocaleString()} Coins
             </span>
           </div>
@@ -221,8 +221,8 @@ export const GamesScreen: React.FC<GamesScreenProps> = ({
                     selected
                       ? 'vm-gloss-gold'
                       : canAfford
-                      ? 'vm-gloss-dark-btn text-zinc-200'
-                      : 'bg-black/40 border border-white/10 text-zinc-600 cursor-not-allowed'
+                      ? 'vm-gloss-dark-btn text-slate-700 dark:text-zinc-200'
+                      : 'bg-slate-200 dark:bg-black/40 border border-slate-300 dark:border-white/10 text-slate-400 dark:text-zinc-600 cursor-not-allowed'
                   }`}
                 >
                   {amt >= 1000 ? `${amt / 1000}K` : amt}
@@ -236,11 +236,11 @@ export const GamesScreen: React.FC<GamesScreenProps> = ({
         {activeGame === 'dice' && (
           <div className="vm-card-gold rounded-2xl p-4 space-y-3">
             <div className="flex items-center justify-between">
-              <div className="text-sm font-display font-bold text-white flex items-center gap-1.5">
-                <Dice5 className="w-4 h-4 text-[#FFE07D]" />
+              <div className="text-sm font-display font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                <Dice5 className="w-4 h-4 text-amber-600 dark:text-[#FFE07D]" />
                 <span>Royal Dice Arena</span>
               </div>
-              <span className="text-[10px] text-[#FFE07D] font-semibold">Up to x5 Payout</span>
+              <span className="text-[10px] text-amber-600 dark:text-[#FFE07D] font-semibold">Up to x5 Payout</span>
             </div>
 
             <div className="grid grid-cols-3 gap-2">
@@ -256,11 +256,11 @@ export const GamesScreen: React.FC<GamesScreenProps> = ({
                   className={`rounded-xl p-2.5 text-center border transition-all ${
                     diceChoice === opt.id
                       ? 'vm-gloss-red border-[#FFE07D] text-white'
-                      : 'bg-black/60 border-white/15 text-zinc-300'
+                      : 'bg-slate-100 dark:bg-black/60 border-slate-300 dark:border-white/15 text-slate-700 dark:text-zinc-300'
                   }`}
                 >
                   <div className="text-xs font-extrabold">{opt.label}</div>
-                  <div className="text-[9px] text-[#FFE07D] font-mono-num">{opt.sub}</div>
+                  <div className="text-[9px] text-amber-600 dark:text-[#FFE07D] font-mono-num">{opt.sub}</div>
                 </button>
               ))}
             </div>
@@ -420,17 +420,17 @@ export const GamesScreen: React.FC<GamesScreenProps> = ({
         {/* RECENT ROUNDS */}
         <div className="vm-card rounded-2xl p-3 space-y-2">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-white flex items-center gap-1.5">
-              <History className="w-3.5 h-3.5 text-[#F5B82E]" />
+            <span className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+              <History className="w-3.5 h-3.5 text-amber-600 dark:text-[#F5B82E]" />
               <span>Recent Game Rounds</span>
             </span>
-            <span className="text-[10px] text-zinc-400 font-mono-num">
+            <span className="text-[10px] text-slate-500 dark:text-zinc-400 font-mono-num">
               {history.length} played
             </span>
           </div>
 
           {history.length === 0 ? (
-            <div className="py-4 text-center text-[11px] text-zinc-400">
+            <div className="py-4 text-center text-[11px] text-slate-500 dark:text-zinc-400">
               No rounds played yet — choose a game and wager coins above.
             </div>
           ) : (
@@ -438,19 +438,19 @@ export const GamesScreen: React.FC<GamesScreenProps> = ({
               {history.slice(0, 8).map((r) => (
                 <div
                   key={r.id}
-                  className="rounded-xl bg-black/50 border border-white/10 px-2.5 py-1.5 flex items-center justify-between gap-2"
+                  className="rounded-xl bg-black/5 dark:bg-black/50 border vm-divider px-2.5 py-1.5 flex items-center justify-between gap-2"
                 >
                   <div className="min-w-0">
-                    <div className="text-[11px] font-bold text-white truncate">
+                    <div className="text-[11px] font-bold text-slate-900 dark:text-white truncate">
                       {r.gameName}
                     </div>
-                    <div className="text-[9px] text-zinc-400 truncate">
+                    <div className="text-[9px] text-slate-500 dark:text-zinc-400 truncate">
                       {r.summary} · {r.time}
                     </div>
                   </div>
                   <span
                     className={`text-[11px] font-extrabold font-mono-num shrink-0 ${
-                      r.net >= 0 ? 'text-emerald-400' : 'text-[#FF4657]'
+                      r.net >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-[#FF4657]'
                     }`}
                   >
                     {r.net >= 0 ? `+${r.net.toLocaleString()}` : r.net.toLocaleString()}

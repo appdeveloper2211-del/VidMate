@@ -24,6 +24,7 @@ import {
   RoomItem,
   RoomRole,
   ScreenId,
+  StoreCatalogItem,
   UserProfile,
   VideoPost,
   WalletTransaction,
@@ -36,6 +37,7 @@ import {
   INITIAL_THREADS,
   INITIAL_TRANSACTIONS,
   INITIAL_VIDEOS,
+  STORE_GIFTS,
 } from './data/mockData';
 import { AppIconBadge, BottomNav } from './components/VidMateBrand';
 import { LoginScreen, RegisterScreen, SplashScreen } from './screens/AuthScreens';
@@ -60,7 +62,10 @@ import {
   WalletScreen,
 } from './screens/CommerceAndSettingsScreens';
 import { GamesScreen } from './screens/GamesScreen';
+import { AdminPanelScreen } from './screens/AdminPanelScreen';
+import { ThemeProvider, useTheme } from './theme/ThemeContext';
 import {
+  auth,
   getFreshFirebaseIdToken,
   logoutFirebase,
   registerPushMessaging,
@@ -70,6 +75,7 @@ import {
 } from './services/firebaseClient';
 import {
   cleanupOwnStaleSessionsFirestore,
+  fetchAppConfigFromFirestore,
   fetchRecentVideosFromFirestore,
   fetchUserProfileFromFirestore,
   publishVideoToFirestore,
@@ -85,9 +91,11 @@ import {
   createBackendSession,
   endLiveStreamApi,
   endRoomApi,
+  fetchAdminStatusApi,
   fetchDevSandboxApi,
   fetchInboxThreadsApi,
   fetchOwnProfileApi,
+  fetchPublicSettingsApi,
   fetchServerVideosApi,
   fetchWalletApi,
   heartbeatLiveStreamApi,
@@ -101,6 +109,7 @@ import {
   setFirebaseIdToken,
   spendWalletApi,
   startDmThreadApi,
+  subscribeRealtimeEvents,
   topupWalletApi,
   updateProfileApi,
 } from './services/permissionsApi';
@@ -136,12 +145,12 @@ class AppErrorBoundary extends Component<
         // plain string error
       }
       return (
-        <div className="min-h-screen w-full bg-[#060204] text-white flex items-center justify-center p-6">
+        <div className="min-h-screen w-full vm-bg-app flex items-center justify-center p-6">
           <div className="max-w-sm w-full vm-card-gold rounded-3xl p-6 text-center space-y-3">
-            <h1 className="text-base font-display font-bold text-[#FFE07D]">
+            <h1 className="text-base font-display font-bold text-amber-700 dark:text-[#FFE07D]">
               Something went wrong
             </h1>
-            <p className="text-xs text-zinc-300">{friendly}</p>
+            <p className="text-xs text-slate-600 dark:text-zinc-300">{friendly}</p>
             <button
               type="button"
               onClick={() => this.setState({ hasError: false, message: '' })}
@@ -244,6 +253,10 @@ function mergeServerProfile(
     profilePoints:
       typeof srv.profilePoints === 'number' ? srv.profilePoints : base.profilePoints,
     verified: typeof srv.verified === 'boolean' ? srv.verified : base.verified,
+    equippedFrame: srv.equippedFrame ?? base.equippedFrame,
+    entryEffect: srv.entryEffect ?? base.entryEffect,
+    personalTheme: srv.personalTheme ?? base.personalTheme,
+    accountStatus: srv.accountStatus ?? base.accountStatus,
     nameUpdatedAt: srv.nameUpdatedAt ?? base.nameUpdatedAt,
     handleUpdatedAt: srv.handleUpdatedAt ?? base.handleUpdatedAt,
   };
@@ -260,8 +273,13 @@ function createLocalUserProfile(): UserProfile {
 }
 
 function VidMateAppContent() {
+  const { settings, applyServerSettings, syncPersonalThemeFromProfile } = useTheme();
   const [screen, setScreen] = useState<ScreenId>('splash');
   const [immersiveActive, setImmersiveActive] = useState(false);
+  const [giftsCatalog, setGiftsCatalog] = useState<GiftItem[]>(STORE_GIFTS);
+  const [storeCatalog, setStoreCatalog] = useState<StoreCatalogItem[]>([]);
+  const [serverAdminVerified, setServerAdminVerified] = useState(false);
+  const [accountAlert, setAccountAlert] = useState<string | null>(null);
 
   const [coins, setCoins] = useState<number>(() => {
     try {
@@ -307,9 +325,10 @@ function VidMateAppContent() {
   } | null>(null);
 
   const [activeAccountEmail, setActiveAccountEmail] = useState<string | null>(null);
-  const isTestAccount = Boolean(
-    activeAccountEmail && activeAccountEmail.toLowerCase() === TEST_ACCOUNT_EMAIL
-  );
+  const normalizedAuthEmail = (activeAccountEmail || auth.currentUser?.email || '')
+    .trim()
+    .toLowerCase();
+  const isTestAccount = normalizedAuthEmail === TEST_ACCOUNT_EMAIL;
 
   // Other-user Profile navigation & Inbox deep link
   const [viewingProfileId, setViewingProfileId] = useState<string | null>(null);
@@ -332,6 +351,13 @@ function VidMateAppContent() {
   const [authResolved, setAuthResolved] = useState(false);
   const [splashDone, setSplashDone] = useState(false);
   const [hasAuthenticatedSession, setHasAuthenticatedSession] = useState(false);
+  const canOpenAdmin = Boolean(
+    hasAuthenticatedSession &&
+      !isSandboxSession &&
+      auth.currentUser?.emailVerified === true &&
+      normalizedAuthEmail === TEST_ACCOUNT_EMAIL &&
+      serverAdminVerified
+  );
   const wasFirebaseSignedInRef = React.useRef(false);
   const hydratedUidRef = React.useRef<string | null>(null);
   const isSandboxRef = React.useRef(false);
@@ -359,6 +385,20 @@ function VidMateAppContent() {
     }
   }, [user, isSandboxSession]);
 
+  const refreshCatalogs = React.useCallback(async () => {
+    const pub = await fetchPublicSettingsApi();
+    if (!pub) return;
+    if (pub.settings) {
+      applyServerSettings(pub.settings);
+    }
+    if (Array.isArray(pub.gifts) && pub.gifts.length > 0) {
+      setGiftsCatalog(pub.gifts.filter((g) => g.enabled !== false));
+    }
+    if (Array.isArray(pub.storeItems)) {
+      setStoreCatalog(pub.storeItems.filter((item) => item.enabled !== false));
+    }
+  }, [applyServerSettings]);
+
   const resetLocalSessionState = React.useCallback(() => {
     const freshLocal = createLocalUserProfile();
     hydratedUidRef.current = null;
@@ -367,6 +407,8 @@ function VidMateAppContent() {
     setIsSandboxSession(false);
     setActiveAccountEmail(null);
     setHasAuthenticatedSession(false);
+    setServerAdminVerified(false);
+    setAccountAlert(null);
     setViewingProfileId(null);
     setInitialInboxThreadId(null);
     setMinimizedSession(null);
@@ -395,6 +437,7 @@ function VidMateAppContent() {
       const [serverVideos, sandboxData] = await Promise.all([
         fetchServerVideosApi(),
         fetchDevSandboxApi(),
+        refreshCatalogs(),
       ]);
       if (cancelled) return;
       if (serverVideos.length > 0) {
@@ -424,6 +467,10 @@ function VidMateAppContent() {
           avatar: fbUser.photoURL || undefined,
           role: 'VIEWER',
         }).catch(() => null);
+        if ((fbUser.email || '').trim().toLowerCase() === TEST_ACCOUNT_EMAIL) {
+          const adm = await fetchAdminStatusApi().catch(() => null);
+          if (!cancelled) setServerAdminVerified(Boolean(adm?.isAdmin));
+        }
         return;
       }
 
@@ -466,15 +513,26 @@ function VidMateAppContent() {
         role: 'VIEWER',
       }).catch(() => null);
 
-      const [ownSrvProfile, fsProfile, walletData, serverThreads] = await Promise.all([
-        fetchOwnProfileApi().catch(() => null),
-        fetchUserProfileFromFirestore(fbUser.uid).catch(() => null),
-        fetchWalletApi().catch(() => null),
-        fetchInboxThreadsApi().catch(() => []),
-      ]);
+      const [ownSrvProfile, fsProfile, walletData, serverThreads, adminStatus, fsAppConfig] =
+        await Promise.all([
+          fetchOwnProfileApi().catch(() => null),
+          fetchUserProfileFromFirestore(fbUser.uid).catch(() => null),
+          fetchWalletApi().catch(() => null),
+          fetchInboxThreadsApi().catch(() => []),
+          fetchAdminStatusApi().catch(() => null),
+          fetchAppConfigFromFirestore().catch(() => null),
+        ]);
       void cleanupOwnStaleSessionsFirestore(fbUser.uid);
 
       if (cancelled) return;
+
+      setServerAdminVerified(Boolean(adminStatus?.isAdmin));
+      if (fsAppConfig && fsAppConfig.globalTheme) {
+        applyServerSettings({
+          ...settings,
+          ...fsAppConfig,
+        });
+      }
 
       if (serverThreads.length > 0) {
         setThreads(serverThreads);
@@ -505,6 +563,23 @@ function VidMateAppContent() {
         if (upRes?.ok && upRes.profile) {
           upgradedSrvProfile = upRes.profile;
         }
+      }
+
+      const resolvedPersonalTheme =
+        fsProfile?.personalTheme || upgradedSrvProfile?.personalTheme || null;
+      if (resolvedPersonalTheme) {
+        syncPersonalThemeFromProfile(resolvedPersonalTheme);
+      }
+
+      if (upgradedSrvProfile?.accountStatus && upgradedSrvProfile.accountStatus !== 'active') {
+        const reason = upgradedSrvProfile.statusReason
+          ? ` (${upgradedSrvProfile.statusReason})`
+          : '';
+        setAccountAlert(
+          `Your account status is ${upgradedSrvProfile.accountStatus.toUpperCase()}${reason}.`
+        );
+      } else {
+        setAccountAlert(null);
       }
 
       setUser((prev) => {
@@ -554,6 +629,7 @@ function VidMateAppContent() {
             followingCount: fsProfile.followingCount,
             videosCount: fsProfile.videosCount,
             verified: fsProfile.verified,
+            personalTheme: fsProfile.personalTheme,
             nameUpdatedAt: fsProfile.nameUpdatedAt,
             handleUpdatedAt: fsProfile.handleUpdatedAt,
           });
@@ -659,6 +735,7 @@ function VidMateAppContent() {
         setFirebaseIdToken(null);
         setActiveAccountEmail(null);
         setHasAuthenticatedSession(false);
+        setServerAdminVerified(false);
 
         if (wasFirebaseSignedInRef.current && !isSandboxRef.current) {
           wasFirebaseSignedInRef.current = false;
@@ -682,7 +759,70 @@ function VidMateAppContent() {
       registerFirebaseTokenProvider(null);
       unsub();
     };
-  }, [resetLocalSessionState]);
+  }, [resetLocalSessionState, refreshCatalogs, applyServerSettings, syncPersonalThemeFromProfile]);
+
+  useEffect(() => {
+    const activeUid = user.uid || user.id;
+    const unsub = subscribeRealtimeEvents({
+      onCatalogUpdated: () => {
+        void refreshCatalogs();
+      },
+      onNotificationsUpdated: (data) => {
+        const targetMode = String(data?.targetMode || 'all');
+        const targetUids = Array.isArray(data?.targetUids) ? (data.targetUids as string[]) : [];
+        const minVip = Number(data?.minVipLevel || 0);
+        const isTargeted =
+          targetMode === 'all' ||
+          (targetMode === 'vip' && (user.vipLevel || 0) >= minVip) ||
+          (targetMode === 'uids' && (targetUids.includes(activeUid) || targetUids.includes(user.id)));
+        if (!isTargeted) return;
+        const title = String(data?.title || 'Platform Notice');
+        const message = String(data?.message || '');
+        if (!message) return;
+        setNotifications((prev) => [
+          {
+            id: String(data?.id || `adm-notif-${Date.now()}`),
+            type: 'system',
+            actor: title,
+            text: message,
+            time: 'Just now',
+            unread: true,
+          },
+          ...prev,
+        ]);
+      },
+      onWalletUpdated: (data) => {
+        if (data?.userId === activeUid || data?.userId === user.id) {
+          void fetchWalletApi().then((w) => {
+            if (w && typeof w.coins === 'number') {
+              setCoins(w.coins);
+              if (Array.isArray(w.transactions)) {
+                setTransactions(w.transactions);
+              }
+            }
+          });
+        }
+      },
+      onProfileUpdated: (data) => {
+        if (data?.userId === activeUid || data?.userId === user.id) {
+          void fetchOwnProfileApi().then((srv) => {
+            if (!srv) return;
+            setUser((prev) => mergeServerProfile(prev, srv));
+            if (srv.accountStatus && srv.accountStatus !== 'active') {
+              setAccountAlert(
+                `Your account status is ${srv.accountStatus.toUpperCase()}${
+                  srv.statusReason ? ` (${srv.statusReason})` : ''
+                }.`
+              );
+            } else {
+              setAccountAlert(null);
+            }
+          });
+        }
+      },
+    });
+    return unsub;
+  }, [refreshCatalogs, user.id, user.uid, user.vipLevel]);
 
   useEffect(() => {
     if (!authResolved) return;
@@ -693,7 +833,10 @@ function VidMateAppContent() {
     if (hasAuthenticatedSession && !isSandboxSession && (screen === 'login' || screen === 'register')) {
       setScreen('home');
     }
-  }, [authResolved, splashDone, hasAuthenticatedSession, isSandboxSession, screen]);
+    if (screen === 'admin' && !canOpenAdmin) {
+      setScreen('home');
+    }
+  }, [authResolved, splashDone, hasAuthenticatedSession, isSandboxSession, screen, canOpenAdmin]);
 
   useEffect(() => {
     if (screen !== 'live' && screen !== 'rooms') {
@@ -778,6 +921,7 @@ function VidMateAppContent() {
       });
 
       setIsSandboxSession(true);
+      setServerAdminVerified(false);
       setActiveAccountEmail(null);
       setUser(
         mergeServerProfile(
@@ -1242,6 +1386,7 @@ function VidMateAppContent() {
           <LiveVideoScreen
             user={user}
             coins={coins}
+            giftsCatalog={giftsCatalog}
             externalActiveStream={restoreLivePayload}
             onClearExternalStream={() => setRestoreLivePayload(null)}
             onClearMinimizedSession={() => setMinimizedSession(null)}
@@ -1290,6 +1435,7 @@ function VidMateAppContent() {
           <RoomsModuleScreen
             user={user}
             coins={coins}
+            giftsCatalog={giftsCatalog}
             externalActiveRoom={restoreRoomPayload}
             onClearExternalRoom={() => setRestoreRoomPayload(null)}
             onClearMinimizedSession={() => setMinimizedSession(null)}
@@ -1335,6 +1481,7 @@ function VidMateAppContent() {
             callHistory={callHistory}
             profilePoints={user.profilePoints}
             coins={coins}
+            giftsCatalog={giftsCatalog}
             onCreateThread={handleCreateOrFocusThread}
             onSendMessage={handleSendMessage}
             onEditMessage={handleEditMessage}
@@ -1375,6 +1522,7 @@ function VidMateAppContent() {
           <ProfileScreen
             user={user}
             viewingUserId={viewingProfileId}
+            canOpenAdmin={canOpenAdmin}
             videos={videos}
             coins={coins}
             onUpdateProfile={(updates) => {
@@ -1395,6 +1543,8 @@ function VidMateAppContent() {
         return (
           <StoreScreen
             coins={coins}
+            storeCatalog={storeCatalog}
+            giftsCatalog={giftsCatalog}
             onBuyGift={(g) => handleSpendCoins(g, 1)}
             onNavigate={navigateTopLevel}
           />
@@ -1403,6 +1553,7 @@ function VidMateAppContent() {
         return (
           <GiftsScreen
             coins={coins}
+            giftsCatalog={giftsCatalog}
             onSendGift={handleSpendCoins}
             onNavigate={navigateTopLevel}
           />
@@ -1412,6 +1563,7 @@ function VidMateAppContent() {
           <WalletScreen
             coins={coins}
             transactions={transactions}
+            storeCatalog={storeCatalog}
             onBuyCoins={handleBuyCoins}
             onEarnDaily={handleEarnDaily}
             onNavigate={navigateTopLevel}
@@ -1443,9 +1595,11 @@ function VidMateAppContent() {
       case 'settings':
         return (
           <SettingsScreen
+            canOpenAdmin={canOpenAdmin}
             onNavigate={navigateTopLevel}
             onLogout={() => {
               wasFirebaseSignedInRef.current = false;
+              setServerAdminVerified(false);
               void handleCloseMinimized();
               void agoraService.leaveAudioRoom().catch(() => {});
               void agoraService.leaveVideoLive().catch(() => {});
@@ -1455,18 +1609,35 @@ function VidMateAppContent() {
             }}
           />
         );
+      case 'admin':
+        return canOpenAdmin ? (
+          <AdminPanelScreen
+            canOpenAdmin={canOpenAdmin}
+            adminEmail={activeAccountEmail || auth.currentUser?.email || null}
+            onNavigate={navigateTopLevel}
+            onCatalogChanged={() => void refreshCatalogs()}
+          />
+        ) : (
+          <HomeFeedScreen
+            user={user}
+            videos={videos}
+            onToggleLike={handleToggleLike}
+            onNavigate={navigateTopLevel}
+            onViewProfile={openUserProfile}
+          />
+        );
     }
   };
 
   return (
-    <div className="min-h-screen w-full bg-[#050102] text-white relative overflow-hidden flex items-center justify-center">
-      {/* Ambient Royal Crimson Studio Background Glow on Desktop */}
+    <div className="min-h-screen w-full vm-bg-app vm-themed-shell relative overflow-hidden flex items-center justify-center">
+      {/* Ambient Theme Studio Background Glow on Desktop */}
       <div
         aria-hidden="true"
         className="hidden lg:block fixed inset-0 pointer-events-none"
         style={{
           background:
-            'radial-gradient(circle at 18% 25%, rgba(229,9,20,0.22), transparent 45%), radial-gradient(circle at 75% 55%, rgba(160,10,22,0.18), transparent 50%), radial-gradient(circle at 50% 100%, rgba(245,184,46,0.08), transparent 40%)',
+            'radial-gradient(circle at 18% 25%, var(--vm-glow), transparent 45%), radial-gradient(circle at 75% 55%, var(--vm-glow), transparent 50%), radial-gradient(circle at 50% 100%, rgba(245,184,46,0.08), transparent 40%)',
         }}
       />
 
@@ -1477,14 +1648,14 @@ function VidMateAppContent() {
             <AppIconBadge />
             <div>
               <div className="font-display font-black text-4xl tracking-tight leading-none flex items-baseline gap-2">
-                <span className="bg-gradient-to-b from-white via-zinc-200 to-zinc-400 bg-clip-text text-transparent">
+                <span className="bg-gradient-to-b from-slate-900 via-slate-700 to-slate-500 dark:from-white dark:via-zinc-200 dark:to-zinc-400 bg-clip-text text-transparent">
                   VidMate
                 </span>
-                <span className="italic text-[#FF2436] drop-shadow-[0_0_16px_rgba(229,9,20,0.8)]">
+                <span className="italic text-[var(--vm-primary-bright)] drop-shadow-[0_0_16px_var(--vm-glow)]">
                   LIVE
                 </span>
               </div>
-              <p className="mt-2 text-sm text-zinc-300 tracking-wide">
+              <p className="mt-2 text-sm text-slate-600 dark:text-zinc-300 tracking-wide">
                 Short Video &nbsp;|&nbsp; Live &nbsp;|&nbsp; Rooms &nbsp;|&nbsp; Guest
               </p>
             </div>
@@ -1499,14 +1670,18 @@ function VidMateAppContent() {
                   key={pill.screen}
                   type="button"
                   onClick={() => navigateTopLevel(pill.screen)}
-                  className={`h-11 rounded-full px-2 flex items-center gap-2.5 text-left transition-all hover:brightness-115 ${
+                  className={`h-11 rounded-full px-2 flex items-center gap-2.5 text-left transition-all hover:brightness-110 ${
                     isActive ? 'vm-feature-pill-active' : 'vm-feature-pill'
                   }`}
                 >
                   <div className="w-8 h-8 rounded-full vm-gloss-red flex items-center justify-center text-white shrink-0">
                     <Icon className="w-4 h-4" />
                   </div>
-                  <span className="text-[13px] font-bold text-white truncate">
+                  <span
+                    className={`text-[13px] font-bold truncate ${
+                      isActive ? 'text-white' : 'text-slate-900 dark:text-white'
+                    }`}
+                  >
                     {pill.label}
                   </span>
                 </button>
@@ -1516,10 +1691,10 @@ function VidMateAppContent() {
 
           <div className="vm-card rounded-2xl p-3.5 space-y-2.5">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-[#F5B82E]">
+              <span className="text-xs font-bold text-amber-700 dark:text-[#F5B82E]">
                 All VidMate LIVE Screens
               </span>
-              <span className="text-[11px] text-zinc-400 font-mono-num">
+              <span className="text-[11px] text-slate-500 dark:text-zinc-400 font-mono-num">
                 Coins: {coins.toLocaleString()}
               </span>
             </div>
@@ -1534,7 +1709,7 @@ function VidMateAppContent() {
                     className={`px-2.5 py-1 rounded-full text-[11px] font-semibold transition-all ${
                       active
                         ? 'vm-gloss-red text-white'
-                        : 'bg-black/60 border border-white/15 text-zinc-300 hover:border-[#ff3a4a]/60 hover:text-white'
+                        : 'bg-white/80 dark:bg-black/60 border border-slate-300 dark:border-white/15 text-slate-700 dark:text-zinc-300 hover:border-[#ff3a4a]/60 hover:text-slate-900 dark:hover:text-white'
                     }`}
                   >
                     {item.label}
@@ -1546,7 +1721,7 @@ function VidMateAppContent() {
 
           <div className="vm-card rounded-2xl p-3.5 space-y-2">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-bold text-[#FFE07D]">
+              <span className="text-[11px] font-bold text-amber-700 dark:text-[#FFE07D]">
                 Dev Sandbox Test IDs (Isolated)
               </span>
               <div className="flex items-center gap-1.5">
@@ -1555,7 +1730,7 @@ function VidMateAppContent() {
                     type="button"
                     disabled={sandboxBusy}
                     onClick={() => void handleExitSandbox()}
-                    className="px-2 py-0.5 rounded-full bg-emerald-600/80 text-[10px] font-bold text-white"
+                    className="px-2 py-0.5 rounded-full bg-emerald-600/85 text-[10px] font-bold text-white"
                   >
                     Exit Sandbox
                   </button>
@@ -1564,7 +1739,7 @@ function VidMateAppContent() {
                   type="button"
                   disabled={sandboxBusy}
                   onClick={() => void handleSeedSandboxData()}
-                  className="px-2 py-0.5 rounded-full bg-white/10 hover:bg-white/20 text-[10px] font-semibold text-zinc-200"
+                  className="px-2 py-0.5 rounded-full bg-slate-200 dark:bg-white/10 hover:bg-slate-300 dark:hover:bg-white/20 text-[10px] font-semibold text-slate-800 dark:text-zinc-200"
                 >
                   Seed Test Room &amp; Live
                 </button>
@@ -1593,7 +1768,7 @@ function VidMateAppContent() {
                     className={`px-2.5 py-1.5 rounded-xl text-[10px] font-semibold text-left truncate border transition-all ${
                       active
                         ? 'vm-gloss-red border-[#FF4657] text-white'
-                        : 'bg-black/55 border-white/10 text-zinc-300 hover:border-[#F5B82E]/60'
+                        : 'bg-white/80 dark:bg-black/55 border-slate-300 dark:border-white/10 text-slate-800 dark:text-zinc-300 hover:border-[#F5B82E]/60'
                     }`}
                   >
                     {acc.label}
@@ -1602,14 +1777,26 @@ function VidMateAppContent() {
               })}
             </div>
             {sandboxMessage && (
-              <div className="text-[10px] text-[#FFE07D] truncate">{sandboxMessage}</div>
+              <div className="text-[10px] text-amber-700 dark:text-[#FFE07D] truncate">
+                {sandboxMessage}
+              </div>
             )}
           </div>
         </aside>
 
         {/* Interactive Phone Viewport */}
         <main className="w-full sm:w-[392px] h-[100dvh] sm:h-[812px] sm:rounded-[44px] sm:p-[7px] vm-phone-bezel flex flex-col shrink-0 overflow-hidden">
-          <div className="relative flex-1 w-full h-full sm:rounded-[38px] bg-[#060204] overflow-hidden flex flex-col">
+          <div className="relative flex-1 w-full h-full sm:rounded-[38px] vm-bg-app overflow-hidden flex flex-col">
+            {settings.maintenanceMode && !canOpenAdmin && (
+              <div className="px-3 py-1.5 bg-amber-500/20 border-b border-amber-500/40 text-center text-[10px] font-bold text-amber-800 dark:text-amber-200">
+                Scheduled Maintenance Mode is active — some actions may be limited.
+              </div>
+            )}
+            {accountAlert && (
+              <div className="px-3 py-1.5 bg-red-500/20 border-b border-red-500/40 text-center text-[10px] font-bold text-red-700 dark:text-red-200">
+                {accountAlert}
+              </div>
+            )}
             <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
               {renderActiveScreen()}
             </div>
@@ -1635,12 +1822,12 @@ function VidMateAppContent() {
                     <span className="absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full bg-[#FF2436] border border-black animate-pulse" />
                   </div>
                   <div className="min-w-0">
-                    <div className="text-[11px] font-bold text-white truncate">
+                    <div className="text-[11px] font-bold text-slate-900 dark:text-white truncate">
                       {minimizedSession.kind === 'room'
                         ? minimizedSession.room.title
                         : minimizedSession.stream.title}
                     </div>
-                    <div className="text-[9px] text-[#FFE07D] flex items-center gap-1">
+                    <div className="text-[9px] text-amber-700 dark:text-[#FFE07D] flex items-center gap-1">
                       <Maximize2 className="w-2.5 h-2.5" />
                       <span>
                         {minimizedSession.kind === 'room'
@@ -1655,7 +1842,7 @@ function VidMateAppContent() {
                   type="button"
                   onClick={() => void handleCloseMinimized()}
                   aria-label="Leave Minimized Session"
-                  className="w-7 h-7 rounded-full bg-black/70 border border-white/20 flex items-center justify-center text-zinc-200 hover:text-white shrink-0"
+                  className="w-7 h-7 rounded-full bg-slate-200 dark:bg-black/70 border border-slate-300 dark:border-white/20 flex items-center justify-center text-slate-800 dark:text-zinc-200 hover:text-slate-950 dark:hover:text-white shrink-0"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -1680,7 +1867,9 @@ function VidMateAppContent() {
 export default function App() {
   return (
     <AppErrorBoundary>
-      <VidMateAppContent />
+      <ThemeProvider>
+        <VidMateAppContent />
+      </ThemeProvider>
     </AppErrorBoundary>
   );
 }

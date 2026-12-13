@@ -53,6 +53,7 @@
         "privacyAllowMessages": { "type": "boolean" },
         "privacyShowOnline": { "type": "boolean" },
         "privacyPrivateAccount": { "type": "boolean" },
+        "personalTheme": { "type": "string", "maxLength": 32 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "updatedAt"]
@@ -266,10 +267,43 @@
         "targetType": { "type": "string", "enum": ["room", "live", "user", "video"] },
         "targetId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "reason": { "type": "string", "minLength": 3, "maxLength": 300 },
-        "status": { "type": "string", "enum": ["open", "reviewed"] },
+        "status": { "type": "string", "enum": ["open", "reviewed", "dismissed"] },
+        "resolutionNote": { "type": "string", "maxLength": 300 },
+        "resolvedBy": { "type": "string", "maxLength": 120 },
+        "resolvedAt": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["reporterUid", "targetType", "targetId", "reason", "status", "createdAt"]
+    },
+    "AppConfig": {
+      "title": "AppConfig",
+      "description": "Global application theme and feature toggle configuration managed by Super Admin",
+      "type": "object",
+      "properties": {
+        "globalTheme": { "type": "string", "maxLength": 32 },
+        "allowPersonalThemes": { "type": "boolean" },
+        "storeEnabled": { "type": "boolean" },
+        "giftsEnabled": { "type": "boolean" },
+        "gamesEnabled": { "type": "boolean" },
+        "liveEnabled": { "type": "boolean" },
+        "roomsEnabled": { "type": "boolean" },
+        "maintenanceMode": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["globalTheme", "allowPersonalThemes", "updatedAt"]
+    },
+    "StoreItem": {
+      "title": "StoreItem",
+      "description": "Dynamic store catalog entry managed by Super Admin",
+      "type": "object",
+      "properties": {
+        "itemId": { "type": "string", "maxLength": 40 },
+        "type": { "type": "string", "enum": ["coin_package", "vip_package", "frame", "entry"] },
+        "name": { "type": "string", "maxLength": 60 },
+        "coinPrice": { "type": "number" },
+        "enabled": { "type": "boolean" }
+      },
+      "required": ["itemId", "type", "name", "enabled"]
     }
   },
   "firestore": {
@@ -348,6 +382,14 @@
     "/reports/{reportId}": {
       "schema": "ReportRecord",
       "description": "User safety reports"
+    },
+    "/appConfig/{docId}": {
+      "schema": "AppConfig",
+      "description": "Global theme and feature flags managed by verified Super Admin"
+    },
+    "/storeItems/{itemId}": {
+      "schema": "StoreItem",
+      "description": "Dynamic store catalog packages, frames, and entries"
     }
   }
 }

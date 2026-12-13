@@ -16,8 +16,29 @@ const __dirname = path.dirname(__filename);
 
 export const DISPLAY_NAME_COOLDOWN_MS = 14 * 24 * 60 * 60 * 1000;
 export const HANDLE_COOLDOWN_MS = 30 * 24 * 60 * 60 * 1000;
-export const TEST_ACCOUNT_EMAIL = 'appdeveloper2211@gmail.com';
+export const OWNER_ADMIN_EMAIL = (
+  process.env.OWNER_ADMIN_EMAIL || 'appdeveloper2211@gmail.com'
+)
+  .trim()
+  .toLowerCase();
+export const TEST_ACCOUNT_EMAIL = OWNER_ADMIN_EMAIL;
 export const TEST_ACCOUNT_COINS = 5_000_000;
+
+export const APP_THEME_IDS = [
+  'royal-red',
+  'ocean-blue',
+  'royal-purple',
+  'black-gold',
+  'emerald-green',
+  'neon-pink',
+  'cyber-cyan',
+  'silver-white',
+  'sunset-orange',
+  'midnight-dark',
+] as const;
+
+export type AppThemeId = (typeof APP_THEME_IDS)[number];
+export type AccountStatus = 'active' | 'banned' | 'suspended' | 'frozen' | 'held';
 
 export type SystemRole = 'HOST' | 'CO_HOST' | 'MODERATOR' | 'PARTICIPANT' | 'VIEWER' | 'GUEST';
 
@@ -35,6 +56,7 @@ export interface SessionRecord {
   username: string;
   avatar: string;
   email?: string;
+  emailVerified?: boolean;
   role: SystemRole;
   coHostGrants: CoHostGrants;
   guestApproved: boolean;
@@ -154,6 +176,7 @@ export interface ServerRoom {
 export interface ServerUserProfile {
   id: string;
   uid: string;
+  email?: string;
   name: string;
   handle: string;
   bio: string;
@@ -176,9 +199,117 @@ export interface ServerUserProfile {
   isTestSandbox?: boolean;
   isLive?: boolean;
   inActiveRoom?: boolean;
+  accountStatus?: AccountStatus;
+  statusReason?: string;
+  suspendedUntil?: number;
+  adminNotes?: string;
+  equippedFrame?: string;
+  entryEffect?: string;
+  personalTheme?: AppThemeId;
+  vipHistory?: Array<{
+    id: string;
+    vipLevel: number;
+    level: number;
+    frame?: string;
+    entryEffect?: string;
+    reason: string;
+    adminEmail: string;
+    timestamp: string;
+  }>;
   nameUpdatedAt?: number;
   handleUpdatedAt?: number;
   updatedAt: string;
+}
+
+export interface ServerGiftCatalogItem {
+  id: string;
+  name: string;
+  price: number;
+  art: string;
+  category: 'Gifts' | 'Frames' | 'Entry' | 'VIP';
+  description: string;
+  effectLabel: string;
+  enabled: boolean;
+}
+
+export interface ServerStoreCatalogItem {
+  id: string;
+  type: 'coin_package' | 'vip_package' | 'frame' | 'entry';
+  name: string;
+  coins?: number;
+  label?: string;
+  priceLabel?: string;
+  bonus?: string;
+  coinPrice?: number;
+  vipLevel?: number;
+  art?: string;
+  description: string;
+  effectLabel?: string;
+  enabled: boolean;
+}
+
+export interface ServerAppSettings {
+  globalTheme: AppThemeId;
+  allowPersonalThemes: boolean;
+  storeEnabled: boolean;
+  giftsEnabled: boolean;
+  gamesEnabled: boolean;
+  liveEnabled: boolean;
+  roomsEnabled: boolean;
+  maintenanceMode: boolean;
+  updatedAt: string;
+  updatedBy: string;
+}
+
+export interface ServerReportRecord {
+  id: string;
+  reporterUid: string;
+  reporterName: string;
+  targetType: 'room' | 'live' | 'user' | 'video';
+  targetId: string;
+  reason: string;
+  status: 'open' | 'reviewed' | 'dismissed';
+  resolutionNote?: string;
+  resolvedBy?: string;
+  resolvedAt?: string;
+  createdAt: string;
+}
+
+export interface ServerAdminNotificationBroadcast {
+  id: string;
+  targetMode: 'all' | 'vip' | 'uids';
+  minVipLevel?: number;
+  targetUids?: string[];
+  title: string;
+  message: string;
+  sentCount: number;
+  sentBy: string;
+  createdAt: string;
+}
+
+export interface ServerAdminWalletTx {
+  id: string;
+  userId: string;
+  targetName: string;
+  mode: 'add' | 'deduct';
+  amount: number;
+  balanceBefore: number;
+  balanceAfter: number;
+  reason: string;
+  idempotencyKey?: string;
+  adminEmail: string;
+  createdAt: string;
+}
+
+export interface ServerAdminAuditEntry {
+  id: string;
+  actorUid: string;
+  actorEmail: string;
+  action: string;
+  targetId: string;
+  allowed: boolean;
+  details?: string;
+  timestamp: string;
 }
 
 export interface ServerDirectMessage {
@@ -324,14 +455,156 @@ function buildInitialSeats(host: {
   return seats;
 }
 
-const giftCatalog = [
-  { id: 'g-rose', name: 'Rose', price: 10 },
-  { id: 'g-heart', name: 'Crystal Heart', price: 1299 },
-  { id: 'g-box', name: 'Mystery Box', price: 1299 },
-  { id: 'g-car', name: 'Sports Car', price: 2999 },
-  { id: 'g-lion', name: 'Golden Lion', price: 2999 },
-  { id: 'g-castle', name: 'Magic Castle', price: 9999 },
-  { id: 'g-wings', name: 'Angel Wings', price: 18888 },
+const DEFAULT_GIFTS_CATALOG: ServerGiftCatalogItem[] = [
+  {
+    id: 'g-rose',
+    name: 'Rose',
+    price: 10,
+    art: 'rose',
+    category: 'Gifts',
+    description: 'Royal crimson rose bloom with sparkling petals.',
+    effectLabel: 'Sent Rose 🌹',
+    enabled: true,
+  },
+  {
+    id: 'g-heart',
+    name: 'Crystal Heart',
+    price: 1299,
+    art: 'heart',
+    category: 'Frames',
+    description: 'Faceted sapphire-violet crystal heart frame aura.',
+    effectLabel: 'Gifted Crystal Heart 💜',
+    enabled: true,
+  },
+  {
+    id: 'g-box',
+    name: 'Mystery Box',
+    price: 1299,
+    art: 'box',
+    category: 'Gifts',
+    description: 'Surprise royal treasure chest with random bonus.',
+    effectLabel: 'Opened Mystery Box 🎁',
+    enabled: true,
+  },
+  {
+    id: 'g-car',
+    name: 'Sports Car',
+    price: 2999,
+    art: 'car',
+    category: 'Entry',
+    description: 'Flame-red hypercar entrance across the live stage.',
+    effectLabel: 'Arrived in Crimson Supercar 🏎️',
+    enabled: true,
+  },
+  {
+    id: 'g-lion',
+    name: 'Golden Lion',
+    price: 2999,
+    art: 'lion',
+    category: 'Gifts',
+    description: 'Fierce golden lion crest roar across the arena.',
+    effectLabel: 'Roared Golden Lion 🦁',
+    enabled: true,
+  },
+  {
+    id: 'g-castle',
+    name: 'Magic Castle',
+    price: 9999,
+    art: 'castle',
+    category: 'Gifts',
+    description: 'Royal enchanted palace burst with golden fireworks.',
+    effectLabel: 'Summoned Magic Castle 🏰',
+    enabled: true,
+  },
+  {
+    id: 'g-wings',
+    name: 'Angel Wings',
+    price: 18888,
+    art: 'wings',
+    category: 'VIP',
+    description: 'Luminous neon crimson & amethyst wings aura.',
+    effectLabel: 'Unleashed Angel Wings 🪽',
+    enabled: true,
+  },
+];
+
+const DEFAULT_STORE_CATALOG: ServerStoreCatalogItem[] = [
+  {
+    id: 'cp1',
+    type: 'coin_package',
+    name: '100 Coins',
+    coins: 100,
+    label: '100 Coins',
+    priceLabel: '$0.99',
+    description: 'Starter Coin Pack for gifts and quick room support.',
+    enabled: true,
+  },
+  {
+    id: 'cp2',
+    type: 'coin_package',
+    name: '520 Coins',
+    coins: 520,
+    label: '520 Coins',
+    priceLabel: '$4.99',
+    bonus: '+20 Bonus',
+    description: 'Popular Coin Pack with +20 bonus coins.',
+    enabled: true,
+  },
+  {
+    id: 'cp3',
+    type: 'coin_package',
+    name: '1,100 Coins',
+    coins: 1100,
+    label: '1,100 Coins',
+    priceLabel: '$9.99',
+    bonus: '+100 Bonus',
+    description: 'Creator Coin Pack with +100 bonus coins.',
+    enabled: true,
+  },
+  {
+    id: 'cp4',
+    type: 'coin_package',
+    name: '5,600 Coins',
+    coins: 5600,
+    label: '5,600 Coins',
+    priceLabel: '$49.99',
+    bonus: '+600 VIP Bonus',
+    description: 'Royal Whale Coin Pack with +600 VIP bonus coins.',
+    enabled: true,
+  },
+  {
+    id: 'vip-1',
+    type: 'vip_package',
+    name: 'VIP Tier 1 · Noble',
+    coinPrice: 1500,
+    vipLevel: 1,
+    art: 'heart',
+    description: 'Noble crest badge, crimson chat highlight, and priority room entry.',
+    effectLabel: 'Noble VIP Crest',
+    enabled: true,
+  },
+  {
+    id: 'vip-3',
+    type: 'vip_package',
+    name: 'VIP Tier 3 · Royal Crown',
+    coinPrice: 5500,
+    vipLevel: 3,
+    art: 'lion',
+    description: 'Golden Crown avatar frame, room welcome banner, and bonus coins.',
+    effectLabel: 'Royal Crown Entry',
+    enabled: true,
+  },
+  {
+    id: 'vip-5',
+    type: 'vip_package',
+    name: 'VIP Tier 5 · Imperial Phoenix',
+    coinPrice: 15000,
+    vipLevel: 5,
+    art: 'wings',
+    description: 'Imperial Phoenix aura, animated stage entry, and top room spotlight.',
+    effectLabel: 'Imperial Phoenix Aura',
+    enabled: true,
+  },
 ];
 
 interface AuthedRequest extends Request {
@@ -339,9 +612,13 @@ interface AuthedRequest extends Request {
 }
 
 export interface CreateAppOptions {
-  verifyFirebaseToken?: (
-    idToken: string
-  ) => Promise<{ uid: string; email?: string; name?: string; picture?: string }>;
+  verifyFirebaseToken?: (idToken: string) => Promise<{
+    uid: string;
+    email?: string;
+    emailVerified?: boolean;
+    name?: string;
+    picture?: string;
+  }>;
   persistencePath?: string | null;
 }
 
@@ -408,6 +685,7 @@ export function createApp(options: CreateAppOptions = {}) {
       return {
         uid: decoded.uid,
         email: typeof decoded.email === 'string' ? decoded.email : undefined,
+        emailVerified: Boolean(decoded.email_verified),
         name: typeof decoded.name === 'string' ? decoded.name : undefined,
         picture: typeof decoded.picture === 'string' ? decoded.picture : undefined,
       };
@@ -439,6 +717,27 @@ export function createApp(options: CreateAppOptions = {}) {
   const voiceBlobs = new Map<string, { buffer: Buffer; mimeType: string; senderId: string }>();
   const profileMediaBlobs = new Map<string, { buffer: Buffer; mimeType: string; ownerId: string }>();
   const mediaDir = persistencePath ? path.join(path.dirname(persistencePath), 'media') : null;
+
+  // Super Admin managed stores
+  let giftsCatalogStore: ServerGiftCatalogItem[] = DEFAULT_GIFTS_CATALOG.map((g) => ({ ...g }));
+  let storeCatalogStore: ServerStoreCatalogItem[] = DEFAULT_STORE_CATALOG.map((s) => ({ ...s }));
+  let appSettingsStore: ServerAppSettings = {
+    globalTheme: 'royal-red',
+    allowPersonalThemes: true,
+    storeEnabled: true,
+    giftsEnabled: true,
+    gamesEnabled: true,
+    liveEnabled: true,
+    roomsEnabled: true,
+    maintenanceMode: false,
+    updatedAt: new Date().toISOString(),
+    updatedBy: 'system',
+  };
+  const reportsStore: ServerReportRecord[] = [];
+  const adminNotificationsHistory: ServerAdminNotificationBroadcast[] = [];
+  const adminWalletTransactions: ServerAdminWalletTx[] = [];
+  const adminAuditLogs: ServerAdminAuditEntry[] = [];
+  const idempotencyStore = new Map<string, { status: number; body: Record<string, unknown> }>();
   const sandboxProfiles = new Map<string, ServerUserProfile>([
     [
       'test_host_01',
@@ -686,6 +985,27 @@ export function createApp(options: CreateAppOptions = {}) {
           if (k && v) sessions.set(k, v);
         }
       }
+      if (Array.isArray(parsed.giftsCatalog) && parsed.giftsCatalog.length > 0) {
+        giftsCatalogStore = parsed.giftsCatalog;
+      }
+      if (Array.isArray(parsed.storeCatalog) && parsed.storeCatalog.length > 0) {
+        storeCatalogStore = parsed.storeCatalog;
+      }
+      if (parsed.appSettings && typeof parsed.appSettings === 'object') {
+        appSettingsStore = { ...appSettingsStore, ...parsed.appSettings };
+      }
+      if (Array.isArray(parsed.reports)) {
+        reportsStore.push(...parsed.reports.slice(0, 500));
+      }
+      if (Array.isArray(parsed.adminNotificationsHistory)) {
+        adminNotificationsHistory.push(...parsed.adminNotificationsHistory.slice(0, 200));
+      }
+      if (Array.isArray(parsed.adminWalletTransactions)) {
+        adminWalletTransactions.push(...parsed.adminWalletTransactions.slice(0, 500));
+      }
+      if (Array.isArray(parsed.adminAuditLogs)) {
+        adminAuditLogs.push(...parsed.adminAuditLogs.slice(0, 500));
+      }
     } catch (err) {
       console.error('Failed to load persisted store:', err);
     }
@@ -715,6 +1035,13 @@ export function createApp(options: CreateAppOptions = {}) {
         endedStreamIds: Array.from(endedStreamIds).slice(-500),
         closedRoomIds: Array.from(closedRoomIds).slice(-500),
         sessions: Array.from(sessions.entries()).slice(-500),
+        giftsCatalog: giftsCatalogStore,
+        storeCatalog: storeCatalogStore,
+        appSettings: appSettingsStore,
+        reports: reportsStore.slice(0, 500),
+        adminNotificationsHistory: adminNotificationsHistory.slice(0, 200),
+        adminWalletTransactions: adminWalletTransactions.slice(0, 500),
+        adminAuditLogs: adminAuditLogs.slice(0, 500),
       });
       const tmpPath = `${persistencePath}.${process.pid}.tmp`;
       fs.writeFileSync(tmpPath, payload, 'utf8');
@@ -1132,6 +1459,171 @@ export function createApp(options: CreateAppOptions = {}) {
     };
   }
 
+  function resolveProfileAccountStatus(prof?: ServerUserProfile): AccountStatus {
+    if (!prof) return 'active';
+    if (prof.accountStatus === 'suspended' && prof.suspendedUntil && Date.now() > prof.suspendedUntil) {
+      prof.accountStatus = 'active';
+      prof.suspendedUntil = undefined;
+      prof.statusReason = undefined;
+      prof.updatedAt = new Date().toISOString();
+    }
+    return prof.accountStatus || 'active';
+  }
+
+  function isVerifiedOwnerSession(session?: SessionRecord): boolean {
+    return Boolean(
+      session &&
+        session.authSource === 'firebase' &&
+        !session.isTestSandbox &&
+        session.emailVerified === true &&
+        session.email &&
+        session.email.trim().toLowerCase() === OWNER_ADMIN_EMAIL
+    );
+  }
+
+  function recordAdminAudit(entry: Omit<ServerAdminAuditEntry, 'id' | 'timestamp'>) {
+    adminAuditLogs.unshift({
+      ...entry,
+      id: `adm-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      timestamp: new Date().toISOString(),
+    });
+    if (adminAuditLogs.length > 500) adminAuditLogs.length = 500;
+  }
+
+  function forceDisconnectRestrictedUser(targetUserId: string) {
+    sessions.forEach((sess, tok) => {
+      if (sess.userId === targetUserId) {
+        sessions.delete(tok);
+      }
+    });
+    liveStreams.forEach((stream) => {
+      if (!stream.isLive) return;
+      if (stream.hostId === targetUserId) {
+        stream.isLive = false;
+        endedStreamIds.add(stream.id);
+        stream.approvedGuests = [];
+        stream.guestRequests = [];
+        broadcastRealtimeEvent('stream_updated', { streamId: stream.id, isLive: false });
+        broadcastRealtimeEvent('streams_updated', { streamId: stream.id, action: 'ended' });
+      } else if (stream.viewerIds.includes(targetUserId)) {
+        stream.viewerIds = stream.viewerIds.filter((id) => id !== targetUserId);
+        stream.approvedGuests = stream.approvedGuests.filter((g) => g.userId !== targetUserId);
+        stream.guestRequests = stream.guestRequests.filter((r) => r.userId !== targetUserId);
+        stream.viewers = Math.max(1, stream.viewerIds.length);
+        broadcastRealtimeEvent('stream_updated', { streamId: stream.id, isLive: true, stream: enrichStream(stream) });
+      }
+    });
+    roomsStore.forEach((room) => {
+      if (room.status !== 'active') return;
+      if (room.hostId === targetUserId) {
+        room.status = 'closed';
+        closedRoomIds.add(room.id);
+        room.membersCount = 0;
+        broadcastRealtimeEvent('room_updated', { roomId: room.id, status: 'closed' });
+        broadcastRealtimeEvent('rooms_updated', { roomId: room.id, action: 'ended' });
+      } else if (room.members.some((m) => m.id === targetUserId)) {
+        room.members = room.members.filter((m) => m.id !== targetUserId);
+        room.seats = room.seats.map((s) =>
+          s.occupantId === targetUserId && s.seatNumber > 1
+            ? { ...s, occupantId: undefined, occupantName: undefined, occupantAvatar: undefined, occupantLevel: undefined, vipLevel: undefined, muted: false }
+            : s
+        );
+        room.seatRequests = room.seatRequests.filter((r) => r.userId !== targetUserId);
+        room.membersCount = Math.max(0, room.members.length);
+        broadcastRealtimeEvent('room_updated', { roomId: room.id, status: 'active', room: enrichRoom(room) });
+      }
+    });
+  }
+
+  function checkWriteAllowed(
+    session: SessionRecord,
+    res: Response,
+    kind: 'general' | 'financial' | 'live' | 'room' | 'gifts' | 'store' | 'games' = 'general'
+  ): boolean {
+    const isAdmin = isVerifiedOwnerSession(session);
+    if (!isAdmin) {
+      if (appSettingsStore.maintenanceMode) {
+        res.status(503).json({
+          error: 'VidMate LIVE is currently in maintenance mode. Please try again later.',
+          code: 'MAINTENANCE_MODE',
+        });
+        return false;
+      }
+      if (kind === 'live' && !appSettingsStore.liveEnabled) {
+        res.status(403).json({ error: 'Live broadcasts are temporarily disabled by the administrator.' });
+        return false;
+      }
+      if (kind === 'room' && !appSettingsStore.roomsEnabled) {
+        res.status(403).json({ error: 'Party rooms are temporarily disabled by the administrator.' });
+        return false;
+      }
+      if (kind === 'gifts' && !appSettingsStore.giftsEnabled) {
+        res.status(403).json({ error: 'Virtual gifts are temporarily disabled by the administrator.' });
+        return false;
+      }
+      if (kind === 'store' && !appSettingsStore.storeEnabled) {
+        res.status(403).json({ error: 'Store purchases are temporarily disabled by the administrator.' });
+        return false;
+      }
+      if (kind === 'games' && !appSettingsStore.gamesEnabled) {
+        res.status(403).json({ error: 'Coin games are temporarily disabled by the administrator.' });
+        return false;
+      }
+    }
+
+    const prof = serverProfiles.get(session.userId);
+    const status = resolveProfileAccountStatus(prof);
+    if (status === 'banned') {
+      res.status(403).json({
+        error: `Account banned${prof?.statusReason ? `: ${prof.statusReason}` : '.'}`,
+        code: 'ACCOUNT_BANNED',
+      });
+      return false;
+    }
+    if (status === 'suspended') {
+      const untilText = prof?.suspendedUntil ? ` until ${new Date(prof.suspendedUntil).toLocaleString()}` : '';
+      res.status(403).json({
+        error: `Account suspended${untilText}${prof?.statusReason ? ` (${prof.statusReason})` : '.'}`,
+        code: 'ACCOUNT_SUSPENDED',
+      });
+      return false;
+    }
+    if (status === 'frozen') {
+      res.status(403).json({
+        error: `Account frozen: interactive actions are disabled${prof?.statusReason ? ` (${prof.statusReason})` : '.'}`,
+        code: 'ACCOUNT_FROZEN',
+      });
+      return false;
+    }
+    if (status === 'held' && (kind === 'financial' || kind === 'gifts' || kind === 'store' || kind === 'games')) {
+      res.status(403).json({
+        error: `Wallet on hold: coin transfers, gifts, store purchases, and games are temporarily paused${prof?.statusReason ? ` (${prof.statusReason})` : '.'}`,
+        code: 'WALLET_HELD',
+      });
+      return false;
+    }
+    return true;
+  }
+
+  function requireSuperAdmin(req: AuthedRequest, res: Response, next: NextFunction) {
+    const session = req.vmSession;
+    if (!isVerifiedOwnerSession(session)) {
+      recordAdminAudit({
+        actorUid: session?.userId || 'anonymous',
+        actorEmail: session?.email || 'unknown',
+        action: `admin_denied:${req.method}:${req.path}`,
+        targetId: String(req.params?.id || 'system'),
+        allowed: false,
+        details: session?.emailVerified === false ? 'Email not verified' : 'Not OWNER_ADMIN_EMAIL',
+      });
+      res.status(403).json({
+        error: 'Forbidden: Super Admin access is strictly restricted to verified owner account.',
+      });
+      return;
+    }
+    next();
+  }
+
   async function requireSession(req: AuthedRequest, res: Response, next: NextFunction) {
     const authHeader = req.headers.authorization || '';
     const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
@@ -1149,6 +1641,19 @@ export function createApp(options: CreateAppOptions = {}) {
 
     const record = sessions.get(token);
     if (record) {
+      const prof = serverProfiles.get(record.userId);
+      const status = resolveProfileAccountStatus(prof);
+      if (status === 'banned' || status === 'suspended') {
+        sessions.delete(token);
+        res.status(403).json({
+          error:
+            status === 'banned'
+              ? `Account banned${prof?.statusReason ? `: ${prof.statusReason}` : '.'}`
+              : `Account suspended${prof?.statusReason ? `: ${prof.statusReason}` : '.'}`,
+          code: status === 'banned' ? 'ACCOUNT_BANNED' : 'ACCOUNT_SUSPENDED',
+        });
+        return;
+      }
       req.vmSession = record;
       next();
       return;
@@ -1157,12 +1662,32 @@ export function createApp(options: CreateAppOptions = {}) {
     if ((firebaseAdminReady || Boolean(options.verifyFirebaseToken)) && token.split('.').length === 3) {
       try {
         const decoded = await verifyIdTokenFn(token);
+        const prof = getOrCreateProfile(
+          decoded.uid,
+          String(decoded.name || decoded.email || 'VidMate User'),
+          String(decoded.picture || DEFAULT_SVG_AVATAR)
+        );
+        if (decoded.email && decoded.emailVerified) {
+          prof.email = decoded.email;
+        }
+        const status = resolveProfileAccountStatus(prof);
+        if (status === 'banned' || status === 'suspended') {
+          res.status(403).json({
+            error:
+              status === 'banned'
+                ? `Account banned${prof.statusReason ? `: ${prof.statusReason}` : '.'}`
+                : `Account suspended${prof.statusReason ? `: ${prof.statusReason}` : '.'}`,
+            code: status === 'banned' ? 'ACCOUNT_BANNED' : 'ACCOUNT_SUSPENDED',
+          });
+          return;
+        }
         req.vmSession = {
           token,
           userId: decoded.uid,
-          username: String(decoded.name || decoded.email || 'VidMate User'),
-          avatar: String(decoded.picture || DEFAULT_SVG_AVATAR),
+          username: prof.name || String(decoded.name || decoded.email || 'VidMate User'),
+          avatar: prof.avatar || String(decoded.picture || DEFAULT_SVG_AVATAR),
           email: decoded.email,
+          emailVerified: Boolean(decoded.emailVerified),
           role: 'VIEWER',
           coHostGrants: {
             canManageMics: false,
@@ -1174,7 +1699,6 @@ export function createApp(options: CreateAppOptions = {}) {
           guestApproved: false,
           authSource: 'firebase',
         };
-        getOrCreateProfile(req.vmSession.userId, req.vmSession.username, req.vmSession.avatar);
         ensureTestAccountCoins(req.vmSession.userId, decoded.email);
         next();
         return;
@@ -1228,7 +1752,7 @@ export function createApp(options: CreateAppOptions = {}) {
       res.setHeader('Access-Control-Allow-Origin', rawOrigin);
       res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization,Idempotency-Key');
       res.setHeader('Access-Control-Max-Age', '86400');
     }
     if (req.method === 'OPTIONS') {
@@ -1238,7 +1762,7 @@ export function createApp(options: CreateAppOptions = {}) {
     next();
   });
 
-  // Real-time Server-Sent Events stream for cross-device live/room/profile sync
+  // Real-time Server-Sent Events stream for cross-device live/room/profile/theme sync
   app.get('/api/events', (req: Request, res: Response) => {
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
@@ -1264,14 +1788,23 @@ export function createApp(options: CreateAppOptions = {}) {
   });
 
   app.get('/api/health', (_req: Request, res: Response) => {
+    const hasSaJson = Boolean(
+      process.env.FIREBASE_SERVICE_ACCOUNT_JSON &&
+        process.env.FIREBASE_SERVICE_ACCOUNT_JSON.trim().startsWith('{')
+    );
     res.json({
       ok: true,
       service: 'vidmate-live-api',
       timestamp: new Date().toISOString(),
       firebaseAdminReady,
+      firebaseAdminCredentialSource: hasSaJson ? 'service-account-json' : 'application-default',
+      ownerAdminConfigured: Boolean(OWNER_ADMIN_EMAIL),
       agoraConfigured: Boolean(process.env.AGORA_APP_ID && process.env.AGORA_APP_CERTIFICATE),
+      appSettingsVersion: appSettingsStore.updatedAt,
       capabilities: [
         'auth',
+        'admin',
+        'themes',
         'agora-tokens',
         'live',
         'rooms',
@@ -1281,10 +1814,85 @@ export function createApp(options: CreateAppOptions = {}) {
         'videos',
         'notifications',
         'gifts',
+        'store',
         'wallet',
+        'reports',
         'audit',
       ],
     });
+  });
+
+  app.get('/api/auth/admin-status', requireSession, (req: AuthedRequest, res: Response) => {
+    const session = req.vmSession!;
+    res.json({
+      isAdmin: isVerifiedOwnerSession(session),
+      email: session.email || null,
+      emailVerified: Boolean(session.emailVerified),
+    });
+  });
+
+  app.get('/api/settings/public', (_req: Request, res: Response) => {
+    res.json({
+      settings: appSettingsStore,
+      gifts: giftsCatalogStore.filter((g) => g.enabled),
+      storeItems: storeCatalogStore.filter((s) => s.enabled),
+    });
+  });
+
+  app.put('/api/profile/theme', requireSession, (req: AuthedRequest, res: Response) => {
+    const session = req.vmSession!;
+    if (!checkWriteAllowed(session, res, 'general')) return;
+    if (!appSettingsStore.allowPersonalThemes && !isVerifiedOwnerSession(session)) {
+      res.status(403).json({
+        error: 'Personal theme selection is currently locked by the administrator.',
+        code: 'PERSONAL_THEME_LOCKED',
+      });
+      return;
+    }
+    const rawTheme = String(req.body?.theme || '').trim() as AppThemeId;
+    if (!APP_THEME_IDS.includes(rawTheme)) {
+      res.status(400).json({ error: 'Invalid theme selection' });
+      return;
+    }
+    const prof = getOrCreateProfile(session.userId, session.username, session.avatar);
+    prof.personalTheme = rawTheme;
+    prof.updatedAt = new Date().toISOString();
+    if (sandboxProfiles.has(session.userId)) {
+      sandboxProfiles.set(session.userId, prof);
+    } else {
+      serverProfiles.set(session.userId, prof);
+    }
+    schedulePersist(true);
+    res.json({ ok: true, personalTheme: rawTheme, profile: prof });
+  });
+
+  app.post('/api/reports', requireSession, (req: AuthedRequest, res: Response) => {
+    const session = req.vmSession!;
+    if (!checkWriteAllowed(session, res, 'general')) return;
+    const rawType = String(req.body?.targetType || 'user');
+    const targetType: ServerReportRecord['targetType'] =
+      rawType === 'room' || rawType === 'live' || rawType === 'video' ? rawType : 'user';
+    const targetId = String(req.body?.targetId || '').trim().slice(0, 128);
+    const reason = String(req.body?.reason || '').trim().slice(0, 300);
+    if (!targetId || reason.length < 3) {
+      res.status(400).json({ error: 'Target ID and a reason (at least 3 characters) are required.' });
+      return;
+    }
+    const prof = getOrCreateProfile(session.userId, session.username, session.avatar);
+    const report: ServerReportRecord = {
+      id: `rep-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+      reporterUid: session.userId,
+      reporterName: prof.name,
+      targetType,
+      targetId,
+      reason,
+      status: 'open',
+      createdAt: new Date().toISOString(),
+    };
+    reportsStore.unshift(report);
+    if (reportsStore.length > 500) reportsStore.length = 500;
+    schedulePersist(true);
+    res.status(201).json({ ok: true, report });
   });
 
   app.post('/api/auth/session', async (req: Request, res: Response) => {
@@ -1331,6 +1939,7 @@ export function createApp(options: CreateAppOptions = {}) {
         authSource: record.authSource,
         coins: sbWallet?.coins ?? 0,
         isTestAccount: false,
+        isAdmin: false,
         isTestSandbox: true,
         profile: sbProfile,
       });
@@ -1345,6 +1954,7 @@ export function createApp(options: CreateAppOptions = {}) {
     let rawName = String(req.body?.username || 'VidMate User').slice(0, 50);
     let rawAvatar = String(req.body?.avatar || DEFAULT_SVG_AVATAR).slice(0, 500);
     let verifiedEmail: string | undefined;
+    let emailVerified = false;
     let authSource: 'session' | 'firebase' = 'session';
 
     const fbIdToken = typeof req.body?.firebaseIdToken === 'string' ? req.body.firebaseIdToken : '';
@@ -1355,6 +1965,7 @@ export function createApp(options: CreateAppOptions = {}) {
         rawName = String(decoded.name || rawName);
         if (decoded.picture) rawAvatar = String(decoded.picture);
         if (decoded.email) verifiedEmail = decoded.email;
+        emailVerified = Boolean(decoded.emailVerified);
         authSource = 'firebase';
       } catch {
         // Ignore invalid token fallback
@@ -1384,6 +1995,28 @@ export function createApp(options: CreateAppOptions = {}) {
 
     const guestApproved = Boolean(req.body?.guestApproved);
     const profile = getOrCreateProfile(rawUserId, rawName, rawAvatar);
+    if (verifiedEmail && emailVerified) {
+      profile.email = verifiedEmail;
+    }
+    const status = resolveProfileAccountStatus(profile);
+    if (status === 'banned') {
+      res.status(403).json({
+        error: `Account banned${profile.statusReason ? `: ${profile.statusReason}` : '.'}`,
+        code: 'ACCOUNT_BANNED',
+      });
+      return;
+    }
+    if (status === 'suspended') {
+      const untilText = profile.suspendedUntil
+        ? ` until ${new Date(profile.suspendedUntil).toLocaleString()}`
+        : '';
+      res.status(403).json({
+        error: `Account suspended${untilText}${profile.statusReason ? ` (${profile.statusReason})` : '.'}`,
+        code: 'ACCOUNT_SUSPENDED',
+      });
+      return;
+    }
+
     const token = signToken(`${rawUserId}:${Date.now()}:${crypto.randomBytes(6).toString('hex')}`);
     const record: SessionRecord = {
       token,
@@ -1391,6 +2024,7 @@ export function createApp(options: CreateAppOptions = {}) {
       username: profile.name,
       avatar: profile.avatar,
       email: verifiedEmail,
+      emailVerified,
       role,
       coHostGrants,
       guestApproved,
@@ -1410,7 +2044,8 @@ export function createApp(options: CreateAppOptions = {}) {
       guestApproved: record.guestApproved,
       authSource: record.authSource,
       coins: wallet.coins,
-      isTestAccount: Boolean(verifiedEmail && verifiedEmail.toLowerCase() === TEST_ACCOUNT_EMAIL),
+      isTestAccount: Boolean(verifiedEmail && verifiedEmail.toLowerCase() === OWNER_ADMIN_EMAIL),
+      isAdmin: isVerifiedOwnerSession(record),
       isTestSandbox: false,
       profile,
     });
@@ -1704,6 +2339,7 @@ export function createApp(options: CreateAppOptions = {}) {
 
   app.post('/api/live/streams', requireSession, (req: AuthedRequest, res: Response) => {
     const session = req.vmSession!;
+    if (!checkWriteAllowed(session, res, 'live')) return;
     if (session.role !== 'HOST') {
       res.status(403).json({ error: 'Forbidden: Only a Host session can start a broadcast' });
       return;
@@ -1993,7 +2629,8 @@ export function createApp(options: CreateAppOptions = {}) {
       if (stream.comments.length > 80) stream.comments.shift();
     }
     if (action === 'gift' && req.body?.giftId) {
-      const gift = giftCatalog.find((g) => g.id === req.body.giftId);
+      if (!checkWriteAllowed(session, res, 'gifts')) return;
+      const gift = giftsCatalogStore.find((g) => g.id === req.body.giftId && g.enabled);
       if (gift) {
         stream.comments.push({
           id: `lc-gift-${now}-${Math.random().toString(36).slice(2, 5)}`,
@@ -2099,6 +2736,7 @@ export function createApp(options: CreateAppOptions = {}) {
 
   app.post('/api/rooms', requireSession, (req: AuthedRequest, res: Response) => {
     const session = req.vmSession!;
+    if (!checkWriteAllowed(session, res, 'room')) return;
     const now = Date.now();
     // Close any previous active room owned by the same host so stale cards don't pile up
     roomsStore.forEach((existing) => {
@@ -2476,7 +3114,8 @@ export function createApp(options: CreateAppOptions = {}) {
     }
 
     if (action === 'gift' && req.body?.giftId) {
-      const gift = giftCatalog.find((g) => g.id === req.body.giftId);
+      if (!checkWriteAllowed(session, res, 'gifts')) return;
+      const gift = giftsCatalogStore.find((g) => g.id === req.body.giftId && g.enabled);
       if (gift) {
         room.messages.push({
           id: `rm-gift-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
@@ -2733,7 +3372,10 @@ export function createApp(options: CreateAppOptions = {}) {
     const inActiveRoom = Array.from(roomsStore.values()).some(
       (r) => r.status === 'active' && r.hostId === session.userId
     );
-    res.json({ profile: { ...profile, isLive, inActiveRoom } });
+    res.json({
+      profile: { ...profile, isLive, inActiveRoom },
+      isAdmin: isVerifiedOwnerSession(session),
+    });
   });
 
   app.get('/api/profile/:targetId', requireSession, (req: AuthedRequest, res: Response) => {
@@ -2824,6 +3466,7 @@ export function createApp(options: CreateAppOptions = {}) {
 
   function handleProfileUpdate(req: AuthedRequest, res: Response, targetId: string) {
     const session = req.vmSession!;
+    if (!checkWriteAllowed(session, res, 'general')) return;
     if (targetId !== session.userId) {
       res.status(403).json({ error: 'Forbidden: You can only edit your own profile' });
       return;
@@ -2945,6 +3588,7 @@ export function createApp(options: CreateAppOptions = {}) {
 
   app.post('/api/follow/:targetId', requireSession, (req: AuthedRequest, res: Response) => {
     const session = req.vmSession!;
+    if (!checkWriteAllowed(session, res, 'general')) return;
     const targetId = String(req.params.targetId);
     if (targetId === session.userId) {
       res.status(400).json({ error: 'Cannot follow your own account' });
@@ -2978,6 +3622,7 @@ export function createApp(options: CreateAppOptions = {}) {
 
   app.delete('/api/follow/:targetId', requireSession, (req: AuthedRequest, res: Response) => {
     const session = req.vmSession!;
+    if (!checkWriteAllowed(session, res, 'general')) return;
     const targetId = String(req.params.targetId);
     if (targetId === session.userId) {
       res.status(400).json({ error: 'Cannot unfollow your own account' });
@@ -3138,7 +3783,9 @@ export function createApp(options: CreateAppOptions = {}) {
   });
 
   app.post('/api/inbox/:threadId/messages', requireSession, (req: AuthedRequest, res: Response) => {
-    const uid = req.vmSession!.userId;
+    const session = req.vmSession!;
+    if (!checkWriteAllowed(session, res, 'general')) return;
+    const uid = session.userId;
     const thread = inboxThreads.get(String(req.params.threadId));
     if (!thread || !thread.participantIds.includes(uid)) {
       res.status(404).json({ error: 'Conversation not found' });
@@ -3176,7 +3823,9 @@ export function createApp(options: CreateAppOptions = {}) {
   });
 
   app.put('/api/inbox/:threadId/messages/:msgId', requireSession, (req: AuthedRequest, res: Response) => {
-    const uid = req.vmSession!.userId;
+    const session = req.vmSession!;
+    if (!checkWriteAllowed(session, res, 'general')) return;
+    const uid = session.userId;
     const thread = inboxThreads.get(String(req.params.threadId));
     if (!thread || !thread.participantIds.includes(uid)) {
       res.status(404).json({ error: 'Conversation not found' });
@@ -3206,7 +3855,9 @@ export function createApp(options: CreateAppOptions = {}) {
   });
 
   app.delete('/api/inbox/:threadId/messages/:msgId', requireSession, (req: AuthedRequest, res: Response) => {
-    const uid = req.vmSession!.userId;
+    const session = req.vmSession!;
+    if (!checkWriteAllowed(session, res, 'general')) return;
+    const uid = session.userId;
     const thread = inboxThreads.get(String(req.params.threadId));
     if (!thread || !thread.participantIds.includes(uid)) {
       res.status(404).json({ error: 'Conversation not found' });
@@ -3237,6 +3888,7 @@ export function createApp(options: CreateAppOptions = {}) {
 
   app.post('/api/videos', requireSession, (req: AuthedRequest, res: Response) => {
     const session = req.vmSession!;
+    if (!checkWriteAllowed(session, res, 'general')) return;
     const prof = getOrCreateProfile(session.userId, session.username, session.avatar);
     const id = `vid-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
     const cat = req.body?.category;
@@ -3263,6 +3915,7 @@ export function createApp(options: CreateAppOptions = {}) {
   });
 
   app.post('/api/videos/:id/like', requireSession, (req: AuthedRequest, res: Response) => {
+    if (!checkWriteAllowed(req.vmSession!, res, 'general')) return;
     const video = serverVideos.get(String(req.params.id));
     if (!video) {
       res.status(404).json({ error: 'Video not found' });
@@ -3289,15 +3942,16 @@ export function createApp(options: CreateAppOptions = {}) {
   });
 
   app.get('/api/gifts', (_req: Request, res: Response) => {
-    res.json({ gifts: giftCatalog });
+    res.json({ gifts: giftsCatalogStore.filter((g) => g.enabled) });
   });
 
   app.post('/api/gifts/send', requireSession, (req: AuthedRequest, res: Response) => {
     const session = req.vmSession!;
-    const gift = giftCatalog.find((g) => g.id === req.body?.giftId);
+    if (!checkWriteAllowed(session, res, 'gifts')) return;
+    const gift = giftsCatalogStore.find((g) => g.id === req.body?.giftId && g.enabled);
     const qty = Math.max(1, Math.min(99, Number(req.body?.count || 1)));
     if (!gift) {
-      res.status(404).json({ error: 'Gift not found' });
+      res.status(404).json({ error: 'Gift not found or currently disabled' });
       return;
     }
     const total = gift.price * qty;
@@ -3323,17 +3977,19 @@ export function createApp(options: CreateAppOptions = {}) {
     res.json({
       coins: wallet.coins,
       transactions: wallet.transactions,
-      isTestAccount: Boolean(session.email && session.email.toLowerCase() === TEST_ACCOUNT_EMAIL),
+      isTestAccount: Boolean(session.email && session.email.toLowerCase() === OWNER_ADMIN_EMAIL),
     });
   });
 
   app.post('/api/wallet/topup', requireSession, (req: AuthedRequest, res: Response) => {
+    const session = req.vmSession!;
+    if (!checkWriteAllowed(session, res, 'store')) return;
     const coins = Math.floor(Number(req.body?.coins || 0));
     if (!Number.isFinite(coins) || coins <= 0 || coins > 50000) {
       res.status(400).json({ error: 'Invalid coin package amount' });
       return;
     }
-    const wallet = getOrCreateWallet(req.vmSession!.userId);
+    const wallet = getOrCreateWallet(session.userId);
     wallet.coins += coins;
     const title = String(req.body?.title || `Top Up — ${coins} Coins`).slice(0, 80);
     const txType = req.body?.type === 'earn' ? 'earn' : 'topup';
@@ -3348,13 +4004,15 @@ export function createApp(options: CreateAppOptions = {}) {
   });
 
   app.post('/api/wallet/spend', requireSession, (req: AuthedRequest, res: Response) => {
+    const session = req.vmSession!;
+    if (!checkWriteAllowed(session, res, 'store')) return;
     const amount = Math.floor(Number(req.body?.amount || 0));
     const title = String(req.body?.title || 'Purchase').slice(0, 80);
     if (!Number.isFinite(amount) || amount <= 0) {
       res.status(400).json({ error: 'Invalid spend amount' });
       return;
     }
-    const wallet = getOrCreateWallet(req.vmSession!.userId);
+    const wallet = getOrCreateWallet(session.userId);
     if (wallet.coins < amount) {
       res.status(400).json({ error: 'Insufficient coins balance', coins: wallet.coins });
       return;
@@ -3380,6 +4038,7 @@ export function createApp(options: CreateAppOptions = {}) {
 
   app.post('/api/games/play', requireSession, (req: AuthedRequest, res: Response) => {
     const session = req.vmSession!;
+    if (!checkWriteAllowed(session, res, 'games')) return;
     const gameId = String(req.body?.gameId || '').trim();
     const bet = Math.floor(Number(req.body?.bet || 0));
 
@@ -3519,6 +4178,807 @@ export function createApp(options: CreateAppOptions = {}) {
   app.get('/api/audit', requireSession, (req: AuthedRequest, res: Response) => {
     res.json({
       entries: auditLogs.filter((e) => e.userId === req.vmSession!.userId).slice(0, 40),
+    });
+  });
+
+  // =========================================================================
+  // SUPER ADMIN API SUITE (Sections A-J — Strictly OWNER_ADMIN_EMAIL + Verified)
+  // =========================================================================
+  app.get('/api/admin/me', requireSession, requireSuperAdmin, (req: AuthedRequest, res: Response) => {
+    const session = req.vmSession!;
+    res.json({
+      ok: true,
+      ownerEmail: OWNER_ADMIN_EMAIL,
+      userId: session.userId,
+      email: session.email,
+      emailVerified: true,
+    });
+  });
+
+  // A. Dashboard Overview Metrics
+  app.get('/api/admin/dashboard', requireSession, requireSuperAdmin, (_req: AuthedRequest, res: Response) => {
+    pruneStaleStreamsAndRooms();
+    const realProfiles = Array.from(serverProfiles.values()).filter((p) => !p.isTestSandbox);
+    const activeStreams = Array.from(liveStreams.values()).filter((s) => s.isLive);
+    const activeRooms = Array.from(roomsStore.values()).filter((r) => r.status === 'active');
+
+    let totalCoinsCirculation = 0;
+    let totalUserTransactions = 0;
+    realProfiles.forEach((p) => {
+      const w = serverWallets.get(p.id);
+      if (w) {
+        totalCoinsCirculation += Math.max(0, Number(w.coins || 0));
+        totalUserTransactions += w.transactions.length;
+      }
+    });
+
+    const uniqueActiveUserIds = new Set<string>();
+    sessions.forEach((s) => {
+      if (!s.isTestSandbox) uniqueActiveUserIds.add(s.userId);
+    });
+    activeStreams.forEach((s) => s.viewerIds.forEach((id) => uniqueActiveUserIds.add(id)));
+    activeRooms.forEach((r) => r.members.forEach((m) => uniqueActiveUserIds.add(m.id)));
+
+    const openReportsCount = reportsStore.filter((r) => r.status === 'open').length;
+
+    res.json({
+      metrics: {
+        totalUsers: realProfiles.length,
+        activeUsers: uniqueActiveUserIds.size,
+        activeLiveStreams: activeStreams.length,
+        activeRooms: activeRooms.length,
+        totalCoinsCirculation,
+        transactionCount: totalUserTransactions + adminWalletTransactions.length,
+        openReportsCount,
+        totalReportsCount: reportsStore.length,
+      },
+      health: {
+        ok: true,
+        firebaseAdminReady,
+        agoraConfigured: Boolean(process.env.AGORA_APP_ID && process.env.AGORA_APP_CERTIFICATE),
+        persistenceConfigured: Boolean(persistencePath),
+        sseConnectedClients: sseClients.size,
+      },
+      settings: appSettingsStore,
+      recentAdminEvents: adminAuditLogs.slice(0, 12),
+      recentSystemEvents: auditLogs.slice(0, 12),
+    });
+  });
+
+  // B. User Management
+  app.get('/api/admin/users', requireSession, requireSuperAdmin, (req: AuthedRequest, res: Response) => {
+    const q = String(req.query.q || '').trim().toLowerCase();
+    const statusFilter = String(req.query.status || 'all').toLowerCase();
+    const activeLiveHosts = new Set(Array.from(liveStreams.values()).filter((s) => s.isLive).map((s) => s.hostId));
+    const activeRoomHosts = new Set(Array.from(roomsStore.values()).filter((r) => r.status === 'active').map((r) => r.hostId));
+
+    const users = Array.from(serverProfiles.values())
+      .filter((u) => !u.isTestSandbox)
+      .map((u) => {
+        const status = resolveProfileAccountStatus(u);
+        const wallet = getOrCreateWallet(u.id);
+        return {
+          ...u,
+          accountStatus: status,
+          coins: wallet.coins,
+          isLive: activeLiveHosts.has(u.id),
+          inActiveRoom: activeRoomHosts.has(u.id),
+        };
+      })
+      .filter((u) => {
+        if (statusFilter !== 'all' && u.accountStatus !== statusFilter) return false;
+        if (!q) return true;
+        return (
+          u.id.toLowerCase().includes(q) ||
+          u.name.toLowerCase().includes(q) ||
+          u.handle.toLowerCase().includes(q) ||
+          (u.email || '').toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+
+    res.json({ users: users.slice(0, 200), total: users.length });
+  });
+
+  app.get('/api/admin/users/:id', requireSession, requireSuperAdmin, (req: AuthedRequest, res: Response) => {
+    const targetId = String(req.params.id);
+    const prof = serverProfiles.get(targetId);
+    if (!prof) {
+      res.status(404).json({ error: 'User not found' });
+      return;
+    }
+    const wallet = getOrCreateWallet(targetId);
+    const status = resolveProfileAccountStatus(prof);
+    res.json({
+      user: {
+        ...prof,
+        accountStatus: status,
+        coins: wallet.coins,
+        transactions: wallet.transactions.slice(0, 30),
+      },
+    });
+  });
+
+  app.put('/api/admin/users/:id', requireSession, requireSuperAdmin, (req: AuthedRequest, res: Response) => {
+    const session = req.vmSession!;
+    const targetId = String(req.params.id);
+    const prof = serverProfiles.get(targetId);
+    if (!prof) {
+      res.status(404).json({ error: 'User not found' });
+      return;
+    }
+
+    if (typeof req.body?.name === 'string' && req.body.name.trim()) {
+      prof.name = req.body.name.trim().slice(0, 50);
+    }
+    if (typeof req.body?.handle === 'string' && req.body.handle.trim()) {
+      const cleanHandle = `@${req.body.handle.trim().replace(/^@+/, '').replace(/[^a-zA-Z0-9_]/g, '')}`.slice(0, 40);
+      if (cleanHandle.length >= 3 && cleanHandle.toLowerCase() !== prof.handle.toLowerCase()) {
+        const owner = reservedHandles.get(cleanHandle.toLowerCase());
+        if (owner && owner !== targetId) {
+          res.status(409).json({ error: 'Handle is already used by another account' });
+          return;
+        }
+        reservedHandles.delete(prof.handle.toLowerCase());
+        reservedHandles.set(cleanHandle.toLowerCase(), targetId);
+        prof.handle = cleanHandle;
+      }
+    }
+    if (typeof req.body?.bio === 'string') prof.bio = req.body.bio.slice(0, 240);
+    if (typeof req.body?.city === 'string') prof.city = req.body.city.slice(0, 60);
+    if (typeof req.body?.countryCode === 'string') prof.countryCode = req.body.countryCode.slice(0, 8);
+    if (typeof req.body?.verified === 'boolean') prof.verified = req.body.verified;
+    if (typeof req.body?.adminNotes === 'string') prof.adminNotes = req.body.adminNotes.slice(0, 400);
+    prof.updatedAt = new Date().toISOString();
+
+    recordAdminAudit({
+      actorUid: session.userId,
+      actorEmail: session.email || OWNER_ADMIN_EMAIL,
+      action: 'admin:edit_user',
+      targetId,
+      allowed: true,
+      details: `Updated user profile fields for ${prof.name}`,
+    });
+    schedulePersist(true);
+    res.json({ ok: true, user: { ...prof, coins: getOrCreateWallet(targetId).coins } });
+  });
+
+  app.post('/api/admin/users/:id/status', requireSession, requireSuperAdmin, (req: AuthedRequest, res: Response) => {
+    const session = req.vmSession!;
+    const targetId = String(req.params.id);
+    const prof = serverProfiles.get(targetId);
+    if (!prof) {
+      res.status(404).json({ error: 'User not found' });
+      return;
+    }
+    if (prof.email && prof.email.trim().toLowerCase() === OWNER_ADMIN_EMAIL) {
+      res.status(400).json({ error: 'Cannot ban, suspend, freeze, or restrict the primary Super Admin owner account.' });
+      return;
+    }
+    const nextStatus = String(req.body?.status || '').toLowerCase() as AccountStatus;
+    const validStatuses: AccountStatus[] = ['active', 'banned', 'suspended', 'frozen', 'held'];
+    if (!validStatuses.includes(nextStatus)) {
+      res.status(400).json({ error: 'Invalid status (must be active, banned, suspended, frozen, or held)' });
+      return;
+    }
+    const reason = String(req.body?.reason || '').trim().slice(0, 240);
+    if (nextStatus !== 'active' && !reason) {
+      res.status(400).json({ error: 'A moderation reason is required for restriction actions.' });
+      return;
+    }
+
+    prof.accountStatus = nextStatus;
+    prof.statusReason = nextStatus === 'active' ? undefined : reason;
+    if (nextStatus === 'suspended') {
+      const hours = Math.max(1, Math.min(24 * 365, Number(req.body?.durationHours || 24)));
+      prof.suspendedUntil = Date.now() + hours * 3600 * 1000;
+    } else {
+      prof.suspendedUntil = undefined;
+    }
+    prof.updatedAt = new Date().toISOString();
+
+    if (nextStatus === 'banned' || nextStatus === 'suspended') {
+      forceDisconnectRestrictedUser(targetId);
+    }
+
+    recordAdminAudit({
+      actorUid: session.userId,
+      actorEmail: session.email || OWNER_ADMIN_EMAIL,
+      action: `admin:user_status:${nextStatus}`,
+      targetId,
+      allowed: true,
+      details: reason || 'Account status restored to active',
+    });
+    schedulePersist(true);
+    res.json({ ok: true, user: { ...prof, coins: getOrCreateWallet(targetId).coins } });
+  });
+
+  // C. Coins & Wallet Management
+  app.post('/api/admin/wallet/adjust', requireSession, requireSuperAdmin, (req: AuthedRequest, res: Response) => {
+    const session = req.vmSession!;
+    const idempKey = String(req.headers['idempotency-key'] || req.body?.idempotencyKey || '').trim().slice(0, 128);
+    if (idempKey && idempotencyStore.has(idempKey)) {
+      const cached = idempotencyStore.get(idempKey)!;
+      res.status(cached.status).json(cached.body);
+      return;
+    }
+
+    const userId = String(req.body?.userId || '').trim();
+    const mode = req.body?.mode === 'deduct' ? 'deduct' : 'add';
+    const amount = Math.floor(Number(req.body?.amount || 0));
+    const reason = String(req.body?.reason || '').trim().slice(0, 200);
+
+    if (!userId) {
+      res.status(400).json({ error: 'Target userId is required.' });
+      return;
+    }
+    const prof = serverProfiles.get(userId);
+    if (!prof) {
+      res.status(404).json({ error: 'Target user account not found.' });
+      return;
+    }
+    if (!Number.isFinite(amount) || amount <= 0 || amount > 100_000_000) {
+      res.status(400).json({ error: 'Amount must be a positive integer up to 100,000,000.' });
+      return;
+    }
+    if (!reason || reason.length < 3) {
+      res.status(400).json({ error: 'A clear reason (at least 3 characters) is required for coin adjustments.' });
+      return;
+    }
+
+    const wallet = getOrCreateWallet(userId);
+    const balanceBefore = wallet.coins;
+    if (mode === 'deduct' && balanceBefore < amount) {
+      res.status(400).json({
+        error: `Cannot deduct ${amount.toLocaleString()} coins: balance is only ${balanceBefore.toLocaleString()} coins.`,
+        coins: balanceBefore,
+      });
+      return;
+    }
+
+    const delta = mode === 'add' ? amount : -amount;
+    wallet.coins = balanceBefore + delta;
+    const txId = `admtx-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+    wallet.transactions.unshift({
+      id: txId,
+      title: `Admin ${mode === 'add' ? 'Credit' : 'Deduction'}: ${reason}`,
+      amount: delta,
+      type: mode === 'add' ? 'earn' : 'withdraw',
+      time: 'Just now',
+    });
+    if (wallet.transactions.length > 80) wallet.transactions.length = 80;
+
+    const adminTx: ServerAdminWalletTx = {
+      id: txId,
+      userId,
+      targetName: prof.name,
+      mode,
+      amount,
+      balanceBefore,
+      balanceAfter: wallet.coins,
+      reason,
+      idempotencyKey: idempKey || undefined,
+      adminEmail: session.email || OWNER_ADMIN_EMAIL,
+      createdAt: new Date().toISOString(),
+    };
+    adminWalletTransactions.unshift(adminTx);
+    if (adminWalletTransactions.length > 500) adminWalletTransactions.length = 500;
+
+    recordAdminAudit({
+      actorUid: session.userId,
+      actorEmail: session.email || OWNER_ADMIN_EMAIL,
+      action: `admin:wallet_${mode}`,
+      targetId: userId,
+      allowed: true,
+      details: `${mode === 'add' ? '+' : '-'}${amount} coins (${reason})`,
+    });
+
+    const respBody = {
+      ok: true,
+      userId,
+      coins: wallet.coins,
+      transaction: adminTx,
+    };
+    if (idempKey) {
+      idempotencyStore.set(idempKey, { status: 200, body: respBody });
+      if (idempotencyStore.size > 500) {
+        const oldest = idempotencyStore.keys().next().value;
+        if (oldest) idempotencyStore.delete(oldest);
+      }
+    }
+    schedulePersist(true);
+    broadcastRealtimeEvent('wallet_updated', { userId, coins: wallet.coins });
+    res.json(respBody);
+  });
+
+  app.get('/api/admin/wallet/transactions', requireSession, requireSuperAdmin, (_req: AuthedRequest, res: Response) => {
+    res.json({ transactions: adminWalletTransactions.slice(0, 150) });
+  });
+
+  // D. VIP & Levels Management
+  app.post('/api/admin/users/:id/vip-level', requireSession, requireSuperAdmin, (req: AuthedRequest, res: Response) => {
+    const session = req.vmSession!;
+    const targetId = String(req.params.id);
+    const prof = serverProfiles.get(targetId);
+    if (!prof) {
+      res.status(404).json({ error: 'User not found' });
+      return;
+    }
+
+    const vipLevel =
+      typeof req.body?.vipLevel === 'number'
+        ? Math.max(0, Math.min(10, Math.floor(req.body.vipLevel)))
+        : prof.vipLevel;
+    const level =
+      typeof req.body?.level === 'number'
+        ? Math.max(0, Math.min(200, Math.floor(req.body.level)))
+        : prof.level;
+    const equippedFrame =
+      typeof req.body?.equippedFrame === 'string'
+        ? req.body.equippedFrame.slice(0, 40)
+        : prof.equippedFrame;
+    const entryEffect =
+      typeof req.body?.entryEffect === 'string'
+        ? req.body.entryEffect.slice(0, 60)
+        : prof.entryEffect;
+    const reason = String(req.body?.reason || 'Admin VIP & Level update').trim().slice(0, 200);
+
+    prof.vipLevel = vipLevel;
+    prof.level = level;
+    prof.equippedFrame = equippedFrame;
+    prof.entryEffect = entryEffect;
+    prof.updatedAt = new Date().toISOString();
+    if (!Array.isArray(prof.vipHistory)) prof.vipHistory = [];
+    prof.vipHistory.unshift({
+      id: `vh-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+      vipLevel,
+      level,
+      frame: equippedFrame,
+      entryEffect,
+      reason,
+      adminEmail: session.email || OWNER_ADMIN_EMAIL,
+      timestamp: new Date().toISOString(),
+    });
+    if (prof.vipHistory.length > 50) prof.vipHistory.length = 50;
+
+    recordAdminAudit({
+      actorUid: session.userId,
+      actorEmail: session.email || OWNER_ADMIN_EMAIL,
+      action: 'admin:vip_level_update',
+      targetId,
+      allowed: true,
+      details: `VIP ${vipLevel}, Lv.${level}${equippedFrame ? `, Frame: ${equippedFrame}` : ''}`,
+    });
+    schedulePersist(true);
+    broadcastRealtimeEvent('profile_updated', { userId: targetId });
+    res.json({ ok: true, user: { ...prof, coins: getOrCreateWallet(targetId).coins } });
+  });
+
+  // E. Gifts CRUD
+  app.get('/api/admin/gifts', requireSession, requireSuperAdmin, (_req: AuthedRequest, res: Response) => {
+    res.json({ gifts: giftsCatalogStore });
+  });
+
+  app.post('/api/admin/gifts', requireSession, requireSuperAdmin, (req: AuthedRequest, res: Response) => {
+    const session = req.vmSession!;
+    const name = String(req.body?.name || '').trim().slice(0, 60);
+    const price = Math.floor(Number(req.body?.price || 0));
+    if (!name || !Number.isFinite(price) || price <= 0) {
+      res.status(400).json({ error: 'Gift name and positive coin price are required.' });
+      return;
+    }
+    const category = (['Gifts', 'Frames', 'Entry', 'VIP'].includes(req.body?.category)
+      ? req.body.category
+      : 'Gifts') as ServerGiftCatalogItem['category'];
+    const gift: ServerGiftCatalogItem = {
+      id: `g-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+      name,
+      price,
+      art: String(req.body?.art || 'rose').slice(0, 30),
+      category,
+      description: String(req.body?.description || `${name} luxury gift.`).slice(0, 200),
+      effectLabel: String(req.body?.effectLabel || `Sent ${name}`).slice(0, 80),
+      enabled: req.body?.enabled !== false,
+    };
+    giftsCatalogStore.push(gift);
+    recordAdminAudit({
+      actorUid: session.userId,
+      actorEmail: session.email || OWNER_ADMIN_EMAIL,
+      action: 'admin:gift_create',
+      targetId: gift.id,
+      allowed: true,
+      details: `${gift.name} (${gift.price} coins)`,
+    });
+    schedulePersist(true);
+    broadcastRealtimeEvent('catalog_updated', { kind: 'gifts' });
+    res.status(201).json({ ok: true, gift, gifts: giftsCatalogStore });
+  });
+
+  app.put('/api/admin/gifts/:id', requireSession, requireSuperAdmin, (req: AuthedRequest, res: Response) => {
+    const session = req.vmSession!;
+    const id = String(req.params.id);
+    const gift = giftsCatalogStore.find((g) => g.id === id);
+    if (!gift) {
+      res.status(404).json({ error: 'Gift not found' });
+      return;
+    }
+    if (typeof req.body?.name === 'string' && req.body.name.trim()) gift.name = req.body.name.trim().slice(0, 60);
+    if (typeof req.body?.price === 'number' && req.body.price > 0) gift.price = Math.floor(req.body.price);
+    if (typeof req.body?.art === 'string' && req.body.art.trim()) gift.art = req.body.art.trim().slice(0, 30);
+    if (['Gifts', 'Frames', 'Entry', 'VIP'].includes(req.body?.category)) gift.category = req.body.category;
+    if (typeof req.body?.description === 'string') gift.description = req.body.description.slice(0, 200);
+    if (typeof req.body?.effectLabel === 'string') gift.effectLabel = req.body.effectLabel.slice(0, 80);
+    if (typeof req.body?.enabled === 'boolean') gift.enabled = req.body.enabled;
+
+    recordAdminAudit({
+      actorUid: session.userId,
+      actorEmail: session.email || OWNER_ADMIN_EMAIL,
+      action: 'admin:gift_update',
+      targetId: id,
+      allowed: true,
+      details: `${gift.name} (${gift.price} coins, enabled=${gift.enabled})`,
+    });
+    schedulePersist(true);
+    broadcastRealtimeEvent('catalog_updated', { kind: 'gifts' });
+    res.json({ ok: true, gift, gifts: giftsCatalogStore });
+  });
+
+  app.delete('/api/admin/gifts/:id', requireSession, requireSuperAdmin, (req: AuthedRequest, res: Response) => {
+    const session = req.vmSession!;
+    const id = String(req.params.id);
+    const idx = giftsCatalogStore.findIndex((g) => g.id === id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Gift not found' });
+      return;
+    }
+    const [removed] = giftsCatalogStore.splice(idx, 1);
+    recordAdminAudit({
+      actorUid: session.userId,
+      actorEmail: session.email || OWNER_ADMIN_EMAIL,
+      action: 'admin:gift_delete',
+      targetId: id,
+      allowed: true,
+      details: `Removed gift ${removed.name}`,
+    });
+    schedulePersist(true);
+    broadcastRealtimeEvent('catalog_updated', { kind: 'gifts' });
+    res.json({ ok: true, gifts: giftsCatalogStore });
+  });
+
+  // F. Live & Party Rooms Moderation
+  app.get('/api/admin/rooms', requireSession, requireSuperAdmin, (_req: AuthedRequest, res: Response) => {
+    pruneStaleStreamsAndRooms();
+    res.json({
+      liveStreams: Array.from(liveStreams.values()).filter((s) => s.isLive).map(enrichStream),
+      partyRooms: Array.from(roomsStore.values()).filter((r) => r.status === 'active').map(enrichRoom),
+    });
+  });
+
+  app.post('/api/admin/live/:id/end', requireSession, requireSuperAdmin, (req: AuthedRequest, res: Response) => {
+    const session = req.vmSession!;
+    const id = String(req.params.id);
+    const stream = liveStreams.get(id);
+    if (!stream) {
+      res.status(404).json({ error: 'Livestream not found' });
+      return;
+    }
+    stream.isLive = false;
+    endedStreamIds.add(stream.id);
+    stream.approvedGuests = [];
+    stream.guestRequests = [];
+    recordAdminAudit({
+      actorUid: session.userId,
+      actorEmail: session.email || OWNER_ADMIN_EMAIL,
+      action: 'admin:force_end_live',
+      targetId: id,
+      allowed: true,
+      details: `Force-ended live stream "${stream.title}" hosted by ${stream.hostName}`,
+    });
+    schedulePersist(true);
+    const enriched = enrichStream(stream);
+    broadcastRealtimeEvent('streams_updated', { streamId: stream.id, action: 'ended', forcedByAdmin: true });
+    broadcastRealtimeEvent('stream_updated', { streamId: stream.id, isLive: false, stream: enriched });
+    res.json({ ok: true, stream: enriched });
+  });
+
+  app.post('/api/admin/rooms/:id/end', requireSession, requireSuperAdmin, (req: AuthedRequest, res: Response) => {
+    const session = req.vmSession!;
+    const id = String(req.params.id);
+    const room = roomsStore.get(id);
+    if (!room) {
+      res.status(404).json({ error: 'Room not found' });
+      return;
+    }
+    room.status = 'closed';
+    closedRoomIds.add(room.id);
+    room.membersCount = 0;
+    room.messages.push({
+      id: `rm-adm-end-${Date.now()}`,
+      user: 'System Admin',
+      text: 'This room was closed by the platform administrator.',
+      type: 'system',
+    });
+    recordAdminAudit({
+      actorUid: session.userId,
+      actorEmail: session.email || OWNER_ADMIN_EMAIL,
+      action: 'admin:force_end_room',
+      targetId: id,
+      allowed: true,
+      details: `Force-ended room "${room.title}" hosted by ${room.hostName}`,
+    });
+    schedulePersist(true);
+    const enriched = enrichRoom(room);
+    broadcastRealtimeEvent('rooms_updated', { roomId: room.id, action: 'ended', forcedByAdmin: true });
+    broadcastRealtimeEvent('room_updated', { roomId: room.id, status: 'closed', room: enriched });
+    res.json({ ok: true, room: enriched });
+  });
+
+  // G. Store Management
+  app.get('/api/admin/store', requireSession, requireSuperAdmin, (_req: AuthedRequest, res: Response) => {
+    res.json({ items: storeCatalogStore });
+  });
+
+  app.post('/api/admin/store', requireSession, requireSuperAdmin, (req: AuthedRequest, res: Response) => {
+    const session = req.vmSession!;
+    const name = String(req.body?.name || '').trim().slice(0, 60);
+    if (!name) {
+      res.status(400).json({ error: 'Store item name is required.' });
+      return;
+    }
+    const type: ServerStoreCatalogItem['type'] =
+      req.body?.type === 'vip_package' || req.body?.type === 'frame' || req.body?.type === 'entry'
+        ? req.body.type
+        : 'coin_package';
+    const item: ServerStoreCatalogItem = {
+      id: `st-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+      type,
+      name,
+      coins: typeof req.body?.coins === 'number' && req.body.coins > 0 ? Math.floor(req.body.coins) : undefined,
+      label: typeof req.body?.label === 'string' ? req.body.label.slice(0, 40) : name,
+      priceLabel: typeof req.body?.priceLabel === 'string' ? req.body.priceLabel.slice(0, 30) : undefined,
+      bonus: typeof req.body?.bonus === 'string' ? req.body.bonus.slice(0, 40) : undefined,
+      coinPrice: typeof req.body?.coinPrice === 'number' && req.body.coinPrice > 0 ? Math.floor(req.body.coinPrice) : undefined,
+      vipLevel: typeof req.body?.vipLevel === 'number' ? Math.max(0, Math.min(10, Math.floor(req.body.vipLevel))) : undefined,
+      art: typeof req.body?.art === 'string' ? req.body.art.slice(0, 30) : 'rose',
+      description: String(req.body?.description || `${name} package`).slice(0, 200),
+      effectLabel: typeof req.body?.effectLabel === 'string' ? req.body.effectLabel.slice(0, 80) : undefined,
+      enabled: req.body?.enabled !== false,
+    };
+    storeCatalogStore.push(item);
+    recordAdminAudit({
+      actorUid: session.userId,
+      actorEmail: session.email || OWNER_ADMIN_EMAIL,
+      action: 'admin:store_create',
+      targetId: item.id,
+      allowed: true,
+      details: `Added store item "${item.name}" (${item.type})`,
+    });
+    schedulePersist(true);
+    broadcastRealtimeEvent('catalog_updated', { kind: 'store' });
+    res.status(201).json({ ok: true, item, items: storeCatalogStore });
+  });
+
+  app.put('/api/admin/store/:id', requireSession, requireSuperAdmin, (req: AuthedRequest, res: Response) => {
+    const session = req.vmSession!;
+    const id = String(req.params.id);
+    const item = storeCatalogStore.find((s) => s.id === id);
+    if (!item) {
+      res.status(404).json({ error: 'Store item not found' });
+      return;
+    }
+    if (typeof req.body?.name === 'string' && req.body.name.trim()) item.name = req.body.name.trim().slice(0, 60);
+    if (typeof req.body?.label === 'string') item.label = req.body.label.slice(0, 40);
+    if (typeof req.body?.coins === 'number' && req.body.coins >= 0) item.coins = Math.floor(req.body.coins);
+    if (typeof req.body?.priceLabel === 'string') item.priceLabel = req.body.priceLabel.slice(0, 30);
+    if (typeof req.body?.bonus === 'string') item.bonus = req.body.bonus.slice(0, 40);
+    if (typeof req.body?.coinPrice === 'number' && req.body.coinPrice >= 0) item.coinPrice = Math.floor(req.body.coinPrice);
+    if (typeof req.body?.vipLevel === 'number') item.vipLevel = Math.max(0, Math.min(10, Math.floor(req.body.vipLevel)));
+    if (typeof req.body?.description === 'string') item.description = req.body.description.slice(0, 200);
+    if (typeof req.body?.enabled === 'boolean') item.enabled = req.body.enabled;
+
+    recordAdminAudit({
+      actorUid: session.userId,
+      actorEmail: session.email || OWNER_ADMIN_EMAIL,
+      action: 'admin:store_update',
+      targetId: id,
+      allowed: true,
+      details: `Updated store item "${item.name}" (enabled=${item.enabled})`,
+    });
+    schedulePersist(true);
+    broadcastRealtimeEvent('catalog_updated', { kind: 'store' });
+    res.json({ ok: true, item, items: storeCatalogStore });
+  });
+
+  app.delete('/api/admin/store/:id', requireSession, requireSuperAdmin, (req: AuthedRequest, res: Response) => {
+    const session = req.vmSession!;
+    const id = String(req.params.id);
+    const idx = storeCatalogStore.findIndex((s) => s.id === id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Store item not found' });
+      return;
+    }
+    const [removed] = storeCatalogStore.splice(idx, 1);
+    recordAdminAudit({
+      actorUid: session.userId,
+      actorEmail: session.email || OWNER_ADMIN_EMAIL,
+      action: 'admin:store_delete',
+      targetId: id,
+      allowed: true,
+      details: `Deleted store item "${removed.name}"`,
+    });
+    schedulePersist(true);
+    broadcastRealtimeEvent('catalog_updated', { kind: 'store' });
+    res.json({ ok: true, items: storeCatalogStore });
+  });
+
+  // H. Notifications Broadcast & Targeted Push
+  app.get('/api/admin/notifications', requireSession, requireSuperAdmin, (_req: AuthedRequest, res: Response) => {
+    res.json({ broadcasts: adminNotificationsHistory.slice(0, 100) });
+  });
+
+  app.post('/api/admin/notifications/send', requireSession, requireSuperAdmin, (req: AuthedRequest, res: Response) => {
+    const session = req.vmSession!;
+    const targetMode: ServerAdminNotificationBroadcast['targetMode'] =
+      req.body?.targetMode === 'vip' || req.body?.targetMode === 'uids' ? req.body.targetMode : 'all';
+    const title = String(req.body?.title || 'VidMate LIVE Announcement').trim().slice(0, 80);
+    const message = String(req.body?.message || '').trim().slice(0, 240);
+    const minVipLevel = Math.max(0, Number(req.body?.minVipLevel || 1));
+    const targetUids: string[] = Array.isArray(req.body?.targetUids)
+      ? req.body.targetUids.map((v: unknown) => String(v).trim()).filter(Boolean)
+      : [];
+
+    if (!message) {
+      res.status(400).json({ error: 'Notification message is required.' });
+      return;
+    }
+
+    const recipients = new Set<string>();
+    const allRealUsers = Array.from(serverProfiles.values()).filter((p) => !p.isTestSandbox);
+    if (targetMode === 'all') {
+      allRealUsers.forEach((p) => recipients.add(p.id));
+    } else if (targetMode === 'vip') {
+      allRealUsers
+        .filter((p) => (p.vipLevel || 0) >= minVipLevel)
+        .forEach((p) => recipients.add(p.id));
+    } else {
+      targetUids.forEach((uid) => {
+        if (serverProfiles.has(uid)) recipients.add(uid);
+      });
+    }
+
+    const timeLabel = 'Just now';
+    recipients.forEach((uid) => {
+      const list = serverNotifications.get(uid) || [];
+      list.unshift({
+        id: `nt-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+        type: 'system',
+        actor: title,
+        text: message,
+        unread: true,
+        time: timeLabel,
+      });
+      if (list.length > 80) list.length = 80;
+      serverNotifications.set(uid, list);
+    });
+
+    const record: ServerAdminNotificationBroadcast = {
+      id: `bc-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+      targetMode,
+      minVipLevel: targetMode === 'vip' ? minVipLevel : undefined,
+      targetUids: targetMode === 'uids' ? targetUids : undefined,
+      title,
+      message,
+      sentCount: recipients.size,
+      sentBy: session.email || OWNER_ADMIN_EMAIL,
+      createdAt: new Date().toISOString(),
+    };
+    adminNotificationsHistory.unshift(record);
+    if (adminNotificationsHistory.length > 200) adminNotificationsHistory.length = 200;
+
+    recordAdminAudit({
+      actorUid: session.userId,
+      actorEmail: session.email || OWNER_ADMIN_EMAIL,
+      action: `admin:notification_${targetMode}`,
+      targetId: targetMode,
+      allowed: true,
+      details: `Sent "${title}" to ${recipients.size} user(s)`,
+    });
+    schedulePersist(true);
+    broadcastRealtimeEvent('notifications_updated', {
+      targetMode,
+      recipientIds: Array.from(recipients),
+      broadcastId: record.id,
+    });
+    res.status(201).json({ ok: true, broadcast: record });
+  });
+
+  // I. Reports & Moderation Queue
+  app.get('/api/admin/reports', requireSession, requireSuperAdmin, (req: AuthedRequest, res: Response) => {
+    const status = String(req.query.status || 'all').toLowerCase();
+    const list =
+      status === 'all' ? reportsStore : reportsStore.filter((r) => r.status === status);
+    res.json({ reports: list.slice(0, 200) });
+  });
+
+  app.post('/api/admin/reports/:id/resolve', requireSession, requireSuperAdmin, (req: AuthedRequest, res: Response) => {
+    const session = req.vmSession!;
+    const id = String(req.params.id);
+    const report = reportsStore.find((r) => r.id === id);
+    if (!report) {
+      res.status(404).json({ error: 'Report not found' });
+      return;
+    }
+    const status: ServerReportRecord['status'] =
+      req.body?.status === 'dismissed' ? 'dismissed' : 'reviewed';
+    report.status = status;
+    report.resolutionNote = String(req.body?.resolutionNote || '').trim().slice(0, 300) || undefined;
+    report.resolvedBy = session.email || OWNER_ADMIN_EMAIL;
+    report.resolvedAt = new Date().toISOString();
+
+    recordAdminAudit({
+      actorUid: session.userId,
+      actorEmail: session.email || OWNER_ADMIN_EMAIL,
+      action: `admin:report_${status}`,
+      targetId: id,
+      allowed: true,
+      details: report.resolutionNote || `Marked report ${status}`,
+    });
+    schedulePersist(true);
+    res.json({ ok: true, report });
+  });
+
+  // J. Global App Settings, Themes & Feature Controls + Admin Audit Logs
+  app.get('/api/admin/settings', requireSession, requireSuperAdmin, (_req: AuthedRequest, res: Response) => {
+    res.json({ settings: appSettingsStore });
+  });
+
+  app.put('/api/admin/settings', requireSession, requireSuperAdmin, (req: AuthedRequest, res: Response) => {
+    const session = req.vmSession!;
+    const prevTheme = appSettingsStore.globalTheme;
+    if (typeof req.body?.globalTheme === 'string') {
+      const candidate = req.body.globalTheme.trim() as AppThemeId;
+      if (!APP_THEME_IDS.includes(candidate)) {
+        res.status(400).json({ error: 'Invalid globalTheme identifier' });
+        return;
+      }
+      appSettingsStore.globalTheme = candidate;
+    }
+    if (typeof req.body?.allowPersonalThemes === 'boolean') {
+      appSettingsStore.allowPersonalThemes = req.body.allowPersonalThemes;
+    }
+    if (typeof req.body?.storeEnabled === 'boolean') appSettingsStore.storeEnabled = req.body.storeEnabled;
+    if (typeof req.body?.giftsEnabled === 'boolean') appSettingsStore.giftsEnabled = req.body.giftsEnabled;
+    if (typeof req.body?.gamesEnabled === 'boolean') appSettingsStore.gamesEnabled = req.body.gamesEnabled;
+    if (typeof req.body?.liveEnabled === 'boolean') appSettingsStore.liveEnabled = req.body.liveEnabled;
+    if (typeof req.body?.roomsEnabled === 'boolean') appSettingsStore.roomsEnabled = req.body.roomsEnabled;
+    if (typeof req.body?.maintenanceMode === 'boolean') appSettingsStore.maintenanceMode = req.body.maintenanceMode;
+
+    appSettingsStore.updatedAt = new Date().toISOString();
+    appSettingsStore.updatedBy = session.email || OWNER_ADMIN_EMAIL;
+
+    recordAdminAudit({
+      actorUid: session.userId,
+      actorEmail: session.email || OWNER_ADMIN_EMAIL,
+      action: 'admin:settings_update',
+      targetId: 'global',
+      allowed: true,
+      details: `Theme=${appSettingsStore.globalTheme}, PersonalThemes=${appSettingsStore.allowPersonalThemes}, Maintenance=${appSettingsStore.maintenanceMode}`,
+    });
+    schedulePersist(true);
+    broadcastRealtimeEvent('app_settings_updated', { settings: appSettingsStore });
+    if (prevTheme !== appSettingsStore.globalTheme || typeof req.body?.allowPersonalThemes === 'boolean') {
+      broadcastRealtimeEvent('theme_updated', {
+        globalTheme: appSettingsStore.globalTheme,
+        allowPersonalThemes: appSettingsStore.allowPersonalThemes,
+      });
+    }
+    res.json({ ok: true, settings: appSettingsStore });
+  });
+
+  app.get('/api/admin/audit', requireSession, requireSuperAdmin, (_req: AuthedRequest, res: Response) => {
+    res.json({
+      adminEntries: adminAuditLogs.slice(0, 200),
+      systemEntries: auditLogs.slice(0, 100),
     });
   });
 

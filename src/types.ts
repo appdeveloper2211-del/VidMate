@@ -16,7 +16,173 @@ export type ScreenId =
   | 'wallet'
   | 'vip'
   | 'settings'
-  | 'games';
+  | 'games'
+  | 'admin';
+
+export type AppThemeId =
+  | 'royal-red'
+  | 'ocean-blue'
+  | 'royal-purple'
+  | 'black-gold'
+  | 'emerald-green'
+  | 'neon-pink'
+  | 'cyber-cyan'
+  | 'silver-white'
+  | 'sunset-orange'
+  | 'midnight-dark';
+
+export type AccountStatus = 'active' | 'banned' | 'suspended' | 'frozen' | 'held';
+
+export interface PublicAppSettings {
+  globalTheme: AppThemeId;
+  allowPersonalThemes: boolean;
+  storeEnabled: boolean;
+  giftsEnabled: boolean;
+  gamesEnabled: boolean;
+  liveEnabled: boolean;
+  roomsEnabled: boolean;
+  maintenanceMode: boolean;
+  updatedAt: string;
+  updatedBy: string;
+}
+
+export interface StoreCatalogItem {
+  id: string;
+  type: 'coin_package' | 'vip_package' | 'frame' | 'entry';
+  name: string;
+  coins?: number;
+  label?: string;
+  priceLabel?: string;
+  bonus?: string;
+  coinPrice?: number;
+  vipLevel?: number;
+  art?: GiftArtId | string;
+  description: string;
+  effectLabel?: string;
+  enabled: boolean;
+}
+
+export interface ReportRecord {
+  id: string;
+  reporterUid: string;
+  reporterName: string;
+  targetType: 'room' | 'live' | 'user' | 'video';
+  targetId: string;
+  reason: string;
+  status: 'open' | 'reviewed' | 'dismissed';
+  resolutionNote?: string;
+  resolvedBy?: string;
+  resolvedAt?: string;
+  createdAt: string;
+}
+
+export interface AdminUserRecord {
+  id: string;
+  uid: string;
+  email?: string;
+  name: string;
+  handle: string;
+  bio: string;
+  avatar: string;
+  coverId: string;
+  countryCode: string;
+  city: string;
+  vipLevel: number;
+  level: number;
+  coins: number;
+  followersCount: number;
+  followingCount: number;
+  verified: boolean;
+  isLive?: boolean;
+  inActiveRoom?: boolean;
+  accountStatus: AccountStatus;
+  statusReason?: string;
+  suspendedUntil?: number;
+  adminNotes?: string;
+  equippedFrame?: string;
+  entryEffect?: string;
+  personalTheme?: AppThemeId;
+  vipHistory?: Array<{
+    id: string;
+    vipLevel: number;
+    level: number;
+    frame?: string;
+    entryEffect?: string;
+    reason: string;
+    adminEmail: string;
+    timestamp: string;
+  }>;
+  updatedAt: string;
+}
+
+export interface AdminWalletTransaction {
+  id: string;
+  userId: string;
+  targetName: string;
+  mode: 'add' | 'deduct';
+  amount: number;
+  balanceBefore: number;
+  balanceAfter: number;
+  reason: string;
+  idempotencyKey?: string;
+  adminEmail: string;
+  createdAt: string;
+}
+
+export interface AdminNotificationBroadcast {
+  id: string;
+  targetMode: 'all' | 'vip' | 'uids';
+  minVipLevel?: number;
+  targetUids?: string[];
+  title: string;
+  message: string;
+  sentCount: number;
+  sentBy: string;
+  createdAt: string;
+}
+
+export interface AdminAuditEntry {
+  id: string;
+  actorUid: string;
+  actorEmail: string;
+  action: string;
+  targetId?: string;
+  allowed: boolean;
+  details?: string;
+  timestamp: string;
+}
+
+export interface AdminDashboardData {
+  metrics: {
+    totalUsers: number;
+    activeUsers: number;
+    activeLiveStreams: number;
+    activeRooms: number;
+    totalCoinsCirculation: number;
+    transactionCount: number;
+    openReportsCount: number;
+    totalReportsCount: number;
+  };
+  health: {
+    ok: boolean;
+    firebaseAdminReady: boolean;
+    agoraConfigured: boolean;
+    persistenceConfigured: boolean;
+    sseConnectedClients: number;
+  };
+  settings: PublicAppSettings;
+  recentAdminEvents: AdminAuditEntry[];
+  recentSystemEvents: Array<{
+    id: string;
+    userId: string;
+    role: string;
+    action: string;
+    resourceId?: string;
+    allowed: boolean;
+    reason?: string;
+    timestamp: string;
+  }>;
+}
 
 export type GiftArtId =
   | 'rose'
@@ -325,6 +491,9 @@ export interface UserProfile {
   vipLevel: number;
   level: number;
   equippedFrame: string;
+  entryEffect?: string;
+  personalTheme?: AppThemeId;
+  accountStatus?: AccountStatus;
   verified: boolean;
   isLive?: boolean;
   inActiveRoom?: boolean;
