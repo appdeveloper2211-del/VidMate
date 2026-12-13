@@ -26,7 +26,7 @@ import { VerifiedBadge } from '../components/VidMateBrand';
 import { RoomInteriorView } from './RoomInteriorModal';
 import {
   createBackendSession,
-  createServerRoom,
+  createServerRoomWithStatus,
   fetchActiveRoomsMeta,
   ServerRoom,
   subscribeRealtimeEvents,
@@ -275,13 +275,23 @@ export const RoomsModuleScreen: React.FC<RoomsModuleProps> = ({
     await agoraService.leaveVideoLive();
     await agoraService.leaveAudioRoom();
 
-    await createBackendSession({
-      userId: effectiveUserId,
-      username: user.name,
-      avatar: user.avatar,
-      role: 'HOST',
-      guestApproved: true,
-    }).catch(() => {});
+    try {
+      await createBackendSession({
+        userId: effectiveUserId,
+        username: user.name,
+        avatar: user.avatar,
+        role: 'HOST',
+        guestApproved: true,
+      });
+    } catch (err) {
+      const msg = err instanceof Error && err.message ? err.message : '';
+      notify(
+        msg && !msg.startsWith('Failed to create role session')
+          ? `Unable to connect to room server (${msg}). Please try again.`
+          : 'Unable to create room on server. Please check connection and retry.'
+      );
+      return;
+    }
 
     const category: RoomItem['category'] = newRoomType.includes('Music')
       ? 'Music'
@@ -291,21 +301,26 @@ export const RoomsModuleScreen: React.FC<RoomsModuleProps> = ({
       ? 'Party'
       : 'Chat';
 
-    const serverRoom = await createServerRoom({
+    const roomRes = await createServerRoomWithStatus({
       title,
       roomType: newRoomType,
       category,
       privacy: newRoomPrivacy,
       topic: newRoomTopic.trim() || 'Open Mic & Party',
       backgroundTheme: newRoomBg,
-    }).catch(() => null);
+    }).catch((err) => ({
+      ok: false as const,
+      status: 0,
+      error: err instanceof Error ? err.message : 'Network error',
+      room: undefined,
+    }));
 
-    if (!serverRoom) {
-      notify('Unable to create room on server. Please check connection and retry.');
+    if (!roomRes.ok || !roomRes.room) {
+      notify(roomRes.error || 'Unable to create room on server. Please check connection and retry.');
       return;
     }
 
-    const finalRoom: RoomItem = mapServerRoomToItem(serverRoom);
+    const finalRoom: RoomItem = mapServerRoomToItem(roomRes.room);
 
     void cleanupOwnStaleSessionsFirestore(effectiveUserId, {
       exceptRoomId: finalRoom.id,

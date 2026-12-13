@@ -32,7 +32,7 @@ import {
 import {
   CoHostGrants,
   createBackendSession,
-  createOwnLiveStream,
+  createOwnLiveStreamWithStatus,
   dispatchLiveAction,
   endLiveStreamApi,
   fetchActiveLiveStreamsMeta,
@@ -228,25 +228,40 @@ export const LiveVideoScreen: React.FC<LiveVideoModuleProps> = ({
     await agoraService.leaveAudioRoom();
     await agoraService.leaveVideoLive();
 
-    await createBackendSession({
-      userId: effectiveUserId,
-      username: user.name,
-      avatar: user.avatar,
-      role: 'HOST',
-      guestApproved: true,
-    }).catch(() => {});
-
-    const created = await createOwnLiveStream(
-      `${user.name}'s Live`,
-      'Crimson Studio',
-      categoryTab
-    ).catch(() => null);
-    if (!created) {
-      showFeedToast('Unable to start live room on server. Please try again.');
+    try {
+      await createBackendSession({
+        userId: effectiveUserId,
+        username: user.name,
+        avatar: user.avatar,
+        role: 'HOST',
+        guestApproved: true,
+      });
+    } catch (err) {
+      const msg = err instanceof Error && err.message ? err.message : '';
+      showFeedToast(
+        msg && !msg.startsWith('Failed to create role session')
+          ? `Unable to connect to live server (${msg}). Please try again.`
+          : 'Unable to start live room on server. Please try again.'
+      );
       return;
     }
 
-    const hostStream = mapServerStream(created);
+    const createRes = await createOwnLiveStreamWithStatus(
+      `${user.name}'s Live`,
+      'Crimson Studio',
+      categoryTab
+    ).catch((err) => ({
+      ok: false as const,
+      status: 0,
+      error: err instanceof Error ? err.message : 'Network error',
+      stream: undefined,
+    }));
+    if (!createRes.ok || !createRes.stream) {
+      showFeedToast(createRes.error || 'Unable to start live room on server. Please try again.');
+      return;
+    }
+
+    const hostStream = mapServerStream(createRes.stream);
 
     void cleanupOwnStaleSessionsFirestore(effectiveUserId, {
       exceptLiveId: hostStream.backendStreamId,

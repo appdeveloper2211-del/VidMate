@@ -1186,17 +1186,22 @@ export function createApp(options: CreateAppOptions = {}) {
     res.status(401).json({ error: 'Unauthorized: valid session or Firebase ID token required' });
   }
 
-  // CORS (supports Web, Capacitor https://localhost / capacitor://localhost, and configured domains)
+  // CORS (supports Web, Vercel frontend, AI Studio preview, Capacitor localhost, and configured domains)
+  const normalizeOrigin = (value?: string | null): string =>
+    typeof value === 'string' ? value.trim().replace(/\/+$/, '') : '';
+
   const allowedList = [
-    process.env.APP_URL,
-    process.env.RAILWAY_PUBLIC_DOMAIN ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN}` : undefined,
+    normalizeOrigin(process.env.APP_URL),
+    process.env.RAILWAY_PUBLIC_DOMAIN ? normalizeOrigin(`https://${process.env.RAILWAY_PUBLIC_DOMAIN}`) : '',
+    'https://vidmate-mauve.vercel.app',
     'https://localhost',
     'capacitor://localhost',
-    ...(process.env.ALLOWED_ORIGINS || '').split(',').map((s) => s.trim()),
-  ].filter(Boolean) as string[];
+    ...(process.env.ALLOWED_ORIGINS || '').split(',').map((s) => normalizeOrigin(s)),
+  ].filter(Boolean);
 
   app.use((req: Request, res: Response, next: NextFunction) => {
-    const origin = req.headers.origin;
+    const rawOrigin = req.headers.origin;
+    const origin = normalizeOrigin(rawOrigin);
     const isProd = process.env.NODE_ENV === 'production';
     const isLocalOrigin = Boolean(
       origin &&
@@ -1205,17 +1210,26 @@ export function createApp(options: CreateAppOptions = {}) {
           origin.startsWith('http://127.0.0.1') ||
           origin === 'capacitor://localhost')
     );
+    const isVidmateVercelOrigin = Boolean(
+      origin && /^https:\/\/vidmate(?:-[a-z0-9-]+)?\.vercel\.app$/i.test(origin)
+    );
+    const isAiStudioOrigin = Boolean(
+      origin && /^https:\/\/ais-(?:dev|pre)-[a-z0-9-]+(?:\.[a-z0-9-]+)*\.run\.app$/i.test(origin)
+    );
     const originAllowed = Boolean(
       origin &&
         (isLocalOrigin ||
+          isVidmateVercelOrigin ||
+          isAiStudioOrigin ||
           allowedList.includes(origin) ||
-          (!isProd && allowedList.length <= 2))
+          !isProd)
     );
-    if (originAllowed && origin) {
-      res.setHeader('Access-Control-Allow-Origin', origin);
+    if (originAllowed && rawOrigin) {
+      res.setHeader('Access-Control-Allow-Origin', rawOrigin);
       res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS');
       res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization');
+      res.setHeader('Access-Control-Max-Age', '86400');
     }
     if (req.method === 'OPTIONS') {
       res.status(204).end();

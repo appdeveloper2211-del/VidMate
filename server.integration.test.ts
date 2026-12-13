@@ -1060,6 +1060,61 @@ async function runTests() {
     assert.ok(roomsMetaAfter.body.closedIds.includes(roomOneId), 'Previous host room added to closedIds');
     assert.ok(roomsMetaAfter.body.closedIds.includes(roomTwoId), 'Unloaded host room added to closedIds');
 
+    // 21. Production CORS Verification for Vercel Frontend & AI Studio Preview Origins
+    const prevNodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'production';
+    try {
+      const vercelPreflight = await fetch(`${baseUrl}/api/live/streams`, {
+        method: 'OPTIONS',
+        headers: {
+          Origin: 'https://vidmate-mauve.vercel.app',
+          'Access-Control-Request-Method': 'POST',
+          'Access-Control-Request-Headers': 'Content-Type,Authorization',
+        },
+      });
+      assert.equal(vercelPreflight.status, 204);
+      assert.equal(
+        vercelPreflight.headers.get('access-control-allow-origin'),
+        'https://vidmate-mauve.vercel.app',
+        'Production CORS allows Vercel frontend origin'
+      );
+      assert.ok(
+        vercelPreflight.headers.get('access-control-allow-headers')?.includes('Authorization'),
+        'Production CORS preflight allows Authorization header'
+      );
+
+      const vercelSessionPreflight = await fetch(`${baseUrl}/api/auth/session`, {
+        method: 'OPTIONS',
+        headers: {
+          Origin: 'https://vidmate-mauve.vercel.app',
+          'Access-Control-Request-Method': 'POST',
+          'Access-Control-Request-Headers': 'Content-Type',
+        },
+      });
+      assert.equal(vercelSessionPreflight.status, 204);
+      assert.equal(
+        vercelSessionPreflight.headers.get('access-control-allow-origin'),
+        'https://vidmate-mauve.vercel.app'
+      );
+
+      const untrustedPreflight = await fetch(`${baseUrl}/api/live/streams`, {
+        method: 'OPTIONS',
+        headers: {
+          Origin: 'https://evil.example.com',
+          'Access-Control-Request-Method': 'POST',
+        },
+      });
+      assert.equal(untrustedPreflight.status, 204);
+      assert.equal(
+        untrustedPreflight.headers.get('access-control-allow-origin'),
+        null,
+        'Production CORS blocks untrusted third-party origins'
+      );
+    } finally {
+      if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = prevNodeEnv;
+    }
+
     console.log('ALL BACKEND & SECURITY INTEGRATION TESTS PASSED (100%).');
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));

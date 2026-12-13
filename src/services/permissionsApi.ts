@@ -259,7 +259,11 @@ export async function createBackendSession(params: {
   });
   const data = await safeParseJson<Record<string, unknown>>(res);
   if (!res.ok || !data || typeof data.token !== 'string') {
-    throw new Error('Failed to create role session');
+    const serverError =
+      data && typeof data.error === 'string' && data.error.trim()
+        ? data.error.trim()
+        : `Failed to create role session (${res.status})`;
+    throw new Error(serverError);
   }
   activeBearerToken = data.token;
   lastSessionParams = { ...params };
@@ -387,13 +391,15 @@ export async function fetchActiveLiveStreams(): Promise<ServerLiveStream[]> {
   return streams;
 }
 
-export async function createOwnLiveStream(
+export async function createOwnLiveStreamWithStatus(
   title: string,
   coverTheme = 'Crimson Studio',
   category: 'Following' | 'Popular' = 'Popular'
-): Promise<ServerLiveStream | null> {
+): Promise<{ ok: boolean; status: number; error?: string; stream?: ServerLiveStream }> {
   const authHeader = await ensureAuthHeader();
-  if (!authHeader) return null;
+  if (!authHeader) {
+    return { ok: false, status: 401, error: 'Session expired. Please sign in and try again.' };
+  }
   const res = await authFetch('/api/live/streams', {
     method: 'POST',
     headers: {
@@ -401,9 +407,24 @@ export async function createOwnLiveStream(
     },
     body: JSON.stringify({ title, coverTheme, category }),
   });
-  if (!res.ok) return null;
-  const data = await safeParseJson<{ stream?: ServerLiveStream }>(res);
-  return data?.stream || null;
+  const data = await safeParseJson<{ stream?: ServerLiveStream; error?: string }>(res);
+  if (!res.ok || !data?.stream) {
+    return {
+      ok: false,
+      status: res.status,
+      error: data?.error || `Unable to start live room on server (${res.status}).`,
+    };
+  }
+  return { ok: true, status: res.status, stream: data.stream };
+}
+
+export async function createOwnLiveStream(
+  title: string,
+  coverTheme = 'Crimson Studio',
+  category: 'Following' | 'Popular' = 'Popular'
+): Promise<ServerLiveStream | null> {
+  const res = await createOwnLiveStreamWithStatus(title, coverTheme, category);
+  return res.stream || null;
 }
 
 export async function fetchLiveStreamDetailApi(streamId: string): Promise<ServerLiveStream | null> {
@@ -583,6 +604,38 @@ export async function fetchRoomDetailApi(roomId: string): Promise<ServerRoom | n
   return data?.room || null;
 }
 
+export async function createServerRoomWithStatus(params: {
+  title: string;
+  roomType: string;
+  category?: string;
+  privacy: 'Public' | 'Private' | 'Friends Only';
+  topic?: string;
+  announcement?: string;
+  backgroundTheme?: 'Royal' | 'Luxury' | 'Neon' | 'Nature' | 'Galaxy';
+  backgroundUrl?: string;
+}): Promise<{ ok: boolean; status: number; error?: string; room?: ServerRoom }> {
+  const authHeader = await ensureAuthHeader();
+  if (!authHeader) {
+    return { ok: false, status: 401, error: 'Session expired. Please sign in and try again.' };
+  }
+  const res = await authFetch('/api/rooms', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(params),
+  });
+  const data = await safeParseJson<{ room?: ServerRoom; error?: string }>(res);
+  if (!res.ok || !data?.room) {
+    return {
+      ok: false,
+      status: res.status,
+      error: data?.error || `Unable to create room on server (${res.status}).`,
+    };
+  }
+  return { ok: true, status: res.status, room: data.room };
+}
+
 export async function createServerRoom(params: {
   title: string;
   roomType: string;
@@ -593,18 +646,8 @@ export async function createServerRoom(params: {
   backgroundTheme?: 'Royal' | 'Luxury' | 'Neon' | 'Nature' | 'Galaxy';
   backgroundUrl?: string;
 }): Promise<ServerRoom | null> {
-  const authHeader = await ensureAuthHeader();
-  if (!authHeader) return null;
-  const res = await authFetch('/api/rooms', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify(params),
-  });
-  if (!res.ok) return null;
-  const data = await safeParseJson<{ room?: ServerRoom }>(res);
-  return data?.room || null;
+  const res = await createServerRoomWithStatus(params);
+  return res.room || null;
 }
 
 export interface RoomHydratePayload {
