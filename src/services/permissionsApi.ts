@@ -8,6 +8,7 @@ import type {
   ServerUserProfile,
   SystemRole,
 } from '../../server';
+import { Capacitor } from '@capacitor/core';
 import type {
   AccountStatus,
   AdminAuditEntry,
@@ -16,14 +17,26 @@ import type {
   AdminUserRecord,
   AdminWalletTransaction,
   AppThemeId,
+  CpApplication,
+  CpAuditEntry,
+  CpCommissionRecord,
+  CpDashboardData,
+  CpProfile,
   DirectMessage,
   GameId,
   GameRoundResult,
+  GenCAgencyRecord,
+  GenCApplication,
+  GenCAuditEntry,
+  GenCDashboardData,
+  GenCProfile,
   GiftItem,
   InboxThread,
+  ProgramStatus,
   PublicAppSettings,
   ReportRecord,
   StoreCatalogItem,
+  UserProgramRoles,
   VideoPost,
   WalletTransaction,
 } from '../types';
@@ -39,7 +52,33 @@ export type {
   ServerUserProfile,
 };
 
-const BACKEND_BASE = (import.meta.env.VITE_BACKEND_URL || '').replace(/\/$/, '');
+const PRODUCTION_RAILWAY_BACKEND_URL = 'https://vidmate-production-6e43fded.up.railway.app';
+
+function resolveBackendBase(): string {
+  const configured = (import.meta.env.VITE_BACKEND_URL || '').trim().replace(/\/+$/, '');
+  if (configured) return configured;
+
+  if (typeof window !== 'undefined') {
+    const hostname = (window.location?.hostname || '').toLowerCase();
+    const isVercelVidmate = /^vidmate(?:-[a-z0-9-]+)?\.vercel\.app$/i.test(hostname);
+    let isNative = false;
+    try {
+      isNative = Capacitor.isNativePlatform();
+    } catch {
+      isNative = false;
+    }
+    if (isVercelVidmate || isNative) {
+      return PRODUCTION_RAILWAY_BACKEND_URL;
+    }
+  }
+  return '';
+}
+
+const BACKEND_BASE = resolveBackendBase();
+
+export function getResolvedBackendBase(): string {
+  return BACKEND_BASE;
+}
 
 let activeBearerToken: string | null = null;
 let firebaseIdToken: string | null = null;
@@ -294,9 +333,13 @@ export async function createBackendSession(params: {
   });
   const data = await safeParseJson<Record<string, unknown>>(res);
   if (!res.ok || !data || typeof data.token !== 'string') {
+    const contentType = res.headers.get('content-type') || '';
+    const isNonJson = !contentType.includes('application/json');
     const serverError =
       data && typeof data.error === 'string' && data.error.trim()
         ? data.error.trim()
+        : isNonJson
+        ? `Backend API returned non-JSON response (${res.status}) from ${BACKEND_BASE || 'same-origin'}. Verify VITE_BACKEND_URL and Railway deployment.`
         : `Failed to create role session (${res.status})`;
     throw new Error(serverError);
   }
@@ -445,10 +488,15 @@ export async function createOwnLiveStreamWithStatus(
   });
   const data = await safeParseJson<{ stream?: ServerLiveStream; error?: string }>(res);
   if (!res.ok || !data?.stream) {
+    const contentType = res.headers.get('content-type') || '';
+    const isNonJson = !contentType.includes('application/json');
+    const fallbackError = isNonJson
+      ? `Server returned non-JSON response (${res.status}) from ${BACKEND_BASE || 'same-origin'}. Check Railway backend health.`
+      : `Unable to start live room on server (${res.status}).`;
     return {
       ok: false,
       status: res.status,
-      error: data?.error || `Unable to start live room on server (${res.status}).`,
+      error: data?.error || fallbackError,
     };
   }
   return { ok: true, status: res.status, stream: data.stream };
@@ -1578,3 +1626,313 @@ export async function fetchAdminAuditApi(): Promise<{
     systemEntries: Array.isArray(json.systemEntries) ? json.systemEntries : [],
   };
 }
+
+// ==========================================
+// PROGRAM ROLES (ADMIN / CP / GENC — SEPARATE)
+// ==========================================
+export async function fetchUserProgramRolesApi(): Promise<UserProgramRoles | null> {
+  try {
+    const res = await authFetch('/api/auth/roles');
+    if (!res.ok) return null;
+    return await safeParseJson<UserProgramRoles>(res);
+  } catch {
+    return null;
+  }
+}
+
+// ==========================================
+// CP PROGRAM API (STRICTLY SEPARATE FROM GENC)
+// ==========================================
+export async function applyForCpApi(params: {
+  name?: string;
+  email?: string;
+  representativeName?: string;
+  representativeContact?: string;
+  note: string;
+}): Promise<{ ok: boolean; error?: string; application?: CpApplication }> {
+  const res = await authFetch('/api/cp/apply', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  const json = (await safeParseJson<{ error?: string; application?: CpApplication }>(res)) || {};
+  return { ok: res.ok, error: json.error, application: json.application };
+}
+
+export async function fetchMyCpStatusApi(): Promise<{
+  profile: CpProfile | null;
+  application: CpApplication | null;
+}> {
+  const res = await authFetch('/api/cp/me');
+  if (!res.ok) return { profile: null, application: null };
+  const json = (await safeParseJson<{ profile?: CpProfile | null; application?: CpApplication | null }>(res)) || {};
+  return { profile: json.profile ?? null, application: json.application ?? null };
+}
+
+export async function fetchCpDashboardApi(): Promise<{
+  ok: boolean;
+  error?: string;
+  data?: CpDashboardData;
+}> {
+  const res = await authFetch('/api/cp/dashboard');
+  const json = await safeParseJson<CpDashboardData & { error?: string }>(res);
+  if (!res.ok) return { ok: false, error: json?.error || `Failed (${res.status})` };
+  return { ok: true, data: json || undefined };
+}
+
+export async function reviewAdminCpApplicationApi(
+  id: string,
+  params: { decision: 'approve' | 'reject'; reviewNote?: string }
+): Promise<{ ok: boolean; error?: string; application?: CpApplication; profile?: CpProfile | null }> {
+  const res = await authFetch(`/api/admin/cp/applications/${encodeURIComponent(id)}/review`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  const json = (await safeParseJson<{ error?: string; application?: CpApplication; profile?: CpProfile | null }>(res)) || {};
+  return { ok: res.ok, error: json.error, application: json.application, profile: json.profile };
+}
+
+export async function createAdminCpProfileApi(params: {
+  userId: string;
+  name: string;
+  email?: string;
+  code?: string;
+  representativeName?: string;
+  representativeContact?: string;
+  assignedAgencyIds?: string[];
+  managedUserIds?: string[];
+  notes?: string;
+}): Promise<{ ok: boolean; error?: string; profile?: CpProfile }> {
+  const res = await authFetch('/api/admin/cp/profiles', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  const json = (await safeParseJson<{ error?: string; profile?: CpProfile }>(res)) || {};
+  return { ok: res.ok, error: json.error, profile: json.profile };
+}
+
+export async function updateAdminCpProfileApi(
+  id: string,
+  params: Partial<Pick<CpProfile, 'name' | 'email' | 'representativeName' | 'representativeContact' | 'notes' | 'assignedAgencyIds' | 'managedUserIds'>>
+): Promise<{ ok: boolean; error?: string; profile?: CpProfile }> {
+  const res = await authFetch(`/api/admin/cp/profiles/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  const json = (await safeParseJson<{ error?: string; profile?: CpProfile }>(res)) || {};
+  return { ok: res.ok, error: json.error, profile: json.profile };
+}
+
+export async function setAdminCpStatusApi(
+  id: string,
+  status: ProgramStatus,
+  reason?: string
+): Promise<{ ok: boolean; error?: string; profile?: CpProfile }> {
+  const res = await authFetch(`/api/admin/cp/profiles/${encodeURIComponent(id)}/status`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ status, reason }),
+  });
+  const json = (await safeParseJson<{ error?: string; profile?: CpProfile }>(res)) || {};
+  return { ok: res.ok, error: json.error, profile: json.profile };
+}
+
+export async function recordAdminCpCommissionApi(params: {
+  cpId: string;
+  amount: number;
+  currency: 'COINS' | 'USD';
+  status: 'pending_confirmation' | 'recorded';
+  reference?: string;
+  note: string;
+}): Promise<{ ok: boolean; error?: string; commission?: CpCommissionRecord; profile?: CpProfile }> {
+  const res = await authFetch('/api/admin/cp/commissions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  const json = (await safeParseJson<{ error?: string; commission?: CpCommissionRecord; profile?: CpProfile }>(res)) || {};
+  return { ok: res.ok, error: json.error, commission: json.commission, profile: json.profile };
+}
+
+export async function fetchAdminCpAuditApi(): Promise<CpAuditEntry[]> {
+  const res = await authFetch('/api/admin/cp/audit');
+  if (!res.ok) return [];
+  const json = (await safeParseJson<{ entries?: CpAuditEntry[] }>(res)) || {};
+  return Array.isArray(json.entries) ? json.entries : [];
+}
+
+// ==========================================
+// GENC PROGRAM & AGENCY LISTING API (STRICTLY SEPARATE FROM CP)
+// ==========================================
+export async function applyForGenCApi(params: {
+  name?: string;
+  email?: string;
+  region?: string;
+  note: string;
+}): Promise<{ ok: boolean; error?: string; application?: GenCApplication }> {
+  const res = await authFetch('/api/genc/apply', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  const json = (await safeParseJson<{ error?: string; application?: GenCApplication }>(res)) || {};
+  return { ok: res.ok, error: json.error, application: json.application };
+}
+
+export async function fetchMyGenCStatusApi(): Promise<{
+  profile: GenCProfile | null;
+  application: GenCApplication | null;
+}> {
+  const res = await authFetch('/api/genc/me');
+  if (!res.ok) return { profile: null, application: null };
+  const json = (await safeParseJson<{ profile?: GenCProfile | null; application?: GenCApplication | null }>(res)) || {};
+  return { profile: json.profile ?? null, application: json.application ?? null };
+}
+
+export async function fetchGenCAgenciesDirectoryApi(params: {
+  q?: string;
+  region?: string;
+  status?: string;
+} = {}): Promise<GenCAgencyRecord[]> {
+  const qs = new URLSearchParams();
+  if (params.q) qs.set('q', params.q);
+  if (params.region && params.region !== 'all') qs.set('region', params.region);
+  if (params.status) qs.set('status', params.status);
+  const res = await authFetch(`/api/genc/agencies${qs.toString() ? `?${qs.toString()}` : ''}`);
+  if (!res.ok) return [];
+  const json = (await safeParseJson<{ agencies?: GenCAgencyRecord[] }>(res)) || {};
+  return Array.isArray(json.agencies) ? json.agencies : [];
+}
+
+export async function fetchGenCDashboardApi(): Promise<{
+  ok: boolean;
+  error?: string;
+  data?: GenCDashboardData;
+}> {
+  const res = await authFetch('/api/genc/dashboard');
+  const json = await safeParseJson<GenCDashboardData & { error?: string }>(res);
+  if (!res.ok) return { ok: false, error: json?.error || `Failed (${res.status})` };
+  return { ok: true, data: json || undefined };
+}
+
+export async function createGenCAgencyApi(params: {
+  name: string;
+  agencyCode?: string;
+  logoUrl?: string;
+  ownerUid?: string;
+  ownerName?: string;
+  representativeName?: string;
+  representativeContact?: string;
+  region?: string;
+  memberCount?: number;
+  hostsCount?: number;
+  activeRoomsCount?: number;
+  performanceScore?: number;
+  monthlyPoints?: number;
+  assignedGenCId?: string;
+  assignedCpId?: string;
+  notes?: string;
+}): Promise<{ ok: boolean; error?: string; agency?: GenCAgencyRecord }> {
+  const res = await authFetch('/api/genc/agencies', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  const json = (await safeParseJson<{ error?: string; agency?: GenCAgencyRecord }>(res)) || {};
+  return { ok: res.ok, error: json.error, agency: json.agency };
+}
+
+export async function updateGenCAgencyApi(
+  id: string,
+  params: Partial<GenCAgencyRecord>
+): Promise<{ ok: boolean; error?: string; agency?: GenCAgencyRecord }> {
+  const res = await authFetch(`/api/genc/agencies/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  const json = (await safeParseJson<{ error?: string; agency?: GenCAgencyRecord }>(res)) || {};
+  return { ok: res.ok, error: json.error, agency: json.agency };
+}
+
+export async function setGenCAgencyStatusApi(
+  id: string,
+  status: ProgramStatus,
+  reason?: string
+): Promise<{ ok: boolean; error?: string; agency?: GenCAgencyRecord }> {
+  const res = await authFetch(`/api/genc/agencies/${encodeURIComponent(id)}/status`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ status, reason }),
+  });
+  const json = (await safeParseJson<{ error?: string; agency?: GenCAgencyRecord }>(res)) || {};
+  return { ok: res.ok, error: json.error, agency: json.agency };
+}
+
+export async function reviewAdminGenCApplicationApi(
+  id: string,
+  params: { decision: 'approve' | 'reject'; reviewNote?: string }
+): Promise<{ ok: boolean; error?: string; application?: GenCApplication; profile?: GenCProfile | null }> {
+  const res = await authFetch(`/api/admin/genc/applications/${encodeURIComponent(id)}/review`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  const json = (await safeParseJson<{ error?: string; application?: GenCApplication; profile?: GenCProfile | null }>(res)) || {};
+  return { ok: res.ok, error: json.error, application: json.application, profile: json.profile };
+}
+
+export async function createAdminGenCProfileApi(params: {
+  userId: string;
+  name: string;
+  email?: string;
+  code?: string;
+  assignedAgencyIds?: string[];
+  notes?: string;
+}): Promise<{ ok: boolean; error?: string; profile?: GenCProfile }> {
+  const res = await authFetch('/api/admin/genc/profiles', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  const json = (await safeParseJson<{ error?: string; profile?: GenCProfile }>(res)) || {};
+  return { ok: res.ok, error: json.error, profile: json.profile };
+}
+
+export async function updateAdminGenCProfileApi(
+  id: string,
+  params: Partial<Pick<GenCProfile, 'name' | 'email' | 'notes' | 'assignedAgencyIds'>>
+): Promise<{ ok: boolean; error?: string; profile?: GenCProfile }> {
+  const res = await authFetch(`/api/admin/genc/profiles/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  const json = (await safeParseJson<{ error?: string; profile?: GenCProfile }>(res)) || {};
+  return { ok: res.ok, error: json.error, profile: json.profile };
+}
+
+export async function setAdminGenCStatusApi(
+  id: string,
+  status: ProgramStatus,
+  reason?: string
+): Promise<{ ok: boolean; error?: string; profile?: GenCProfile }> {
+  const res = await authFetch(`/api/admin/genc/profiles/${encodeURIComponent(id)}/status`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ status, reason }),
+  });
+  const json = (await safeParseJson<{ error?: string; profile?: GenCProfile }>(res)) || {};
+  return { ok: res.ok, error: json.error, profile: json.profile };
+}
+
+export async function fetchAdminGenCAuditApi(): Promise<GenCAuditEntry[]> {
+  const res = await authFetch('/api/admin/genc/audit');
+  if (!res.ok) return [];
+  const json = (await safeParseJson<{ entries?: GenCAuditEntry[] }>(res)) || {};
+  return Array.isArray(json.entries) ? json.entries : [];
+}
+

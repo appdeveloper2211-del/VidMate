@@ -63,6 +63,8 @@ import {
 } from './screens/CommerceAndSettingsScreens';
 import { GamesScreen } from './screens/GamesScreen';
 import { AdminPanelScreen } from './screens/AdminPanelScreen';
+import { CpManagementPanel } from './screens/CpManagementPanel';
+import { GenCManagementPanel } from './screens/GenCManagementPanel';
 import { ThemeProvider, useTheme } from './theme/ThemeContext';
 import {
   auth,
@@ -1624,6 +1626,24 @@ function VidMateAppContent() {
             onToggleLike={handleToggleLike}
             onNavigate={navigateTopLevel}
             onViewProfile={openUserProfile}
+          />
+        );
+      case 'cp':
+        return (
+          <CpManagementPanel
+            mode="portal"
+            onBack={() => navigateTopLevel('settings')}
+            defaultName={user.name}
+            defaultEmail={activeAccountEmail || auth.currentUser?.email || ''}
+          />
+        );
+      case 'genc':
+        return (
+          <GenCManagementPanel
+            mode="portal"
+            onBack={() => navigateTopLevel('settings')}
+            defaultName={user.name}
+            defaultEmail={activeAccountEmail || auth.currentUser?.email || ''}
           />
         );
     }

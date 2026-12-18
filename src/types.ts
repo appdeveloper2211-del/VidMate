@@ -17,7 +17,9 @@ export type ScreenId =
   | 'vip'
   | 'settings'
   | 'games'
-  | 'admin';
+  | 'admin'
+  | 'cp'
+  | 'genc';
 
 export type AppThemeId =
   | 'royal-red'
@@ -516,3 +518,174 @@ export type MinimizedSession =
       stream: LiveStreamItem;
       isOwnBroadcast: boolean;
     };
+
+// ==========================================
+// SEPARATE CP & GENC PROGRAM TYPES
+// ==========================================
+export type ProgramStatus = 'pending' | 'active' | 'disabled' | 'suspended' | 'rejected';
+
+export interface CpProfile {
+  id: string;
+  userId: string;
+  name: string;
+  email: string;
+  code: string;
+  status: ProgramStatus;
+  assignedAgencyIds: string[];
+  managedUserIds: string[];
+  representativeName?: string;
+  representativeContact?: string;
+  notes?: string;
+  totalRecordedAmount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CpApplication {
+  id: string;
+  userId: string;
+  name: string;
+  email: string;
+  representativeName?: string;
+  representativeContact?: string;
+  note: string;
+  status: 'pending' | 'approved' | 'rejected';
+  reviewNote?: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  createdAt: string;
+}
+
+export interface CpCommissionRecord {
+  id: string;
+  cpId: string;
+  cpName: string;
+  amount: number;
+  currency: 'COINS' | 'USD';
+  status: 'pending_confirmation' | 'recorded';
+  reference?: string;
+  note: string;
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface CpAuditEntry {
+  id: string;
+  actorUid: string;
+  actorEmail?: string;
+  action: string;
+  targetId?: string;
+  allowed: boolean;
+  details?: string;
+  timestamp: string;
+}
+
+export interface CpDashboardData {
+  scope: 'all' | 'own';
+  profile: CpProfile | null;
+  profiles: CpProfile[];
+  applications: CpApplication[];
+  commissions: CpCommissionRecord[];
+  assignedAgencies: GenCAgencySummary[];
+  metrics: {
+    totalProfiles: number;
+    activeProfiles: number;
+    pendingApplications: number;
+    assignedAgenciesCount: number;
+    managedUsersCount: number;
+    totalRecordedAmount: number;
+  };
+  auditLogs: CpAuditEntry[];
+}
+
+export interface GenCProfile {
+  id: string;
+  userId: string;
+  name: string;
+  email: string;
+  code: string;
+  status: ProgramStatus;
+  assignedAgencyIds: string[];
+  notes?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface GenCApplication {
+  id: string;
+  userId: string;
+  name: string;
+  email: string;
+  region?: string;
+  note: string;
+  status: 'pending' | 'approved' | 'rejected';
+  reviewNote?: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  createdAt: string;
+}
+
+export interface GenCAgencySummary {
+  id: string;
+  agencyCode: string;
+  name: string;
+  logoUrl?: string;
+  ownerUid: string;
+  ownerName: string;
+  region: string;
+  status: ProgramStatus;
+  memberCount: number;
+  hostsCount: number;
+  activeRoomsCount: number;
+  performanceScore: number;
+  monthlyPoints: number;
+  assignedGenCId?: string;
+  assignedCpId?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface GenCAgencyRecord extends GenCAgencySummary {
+  representativeName?: string;
+  representativeContact?: string;
+  notes?: string;
+}
+
+export interface GenCAuditEntry {
+  id: string;
+  actorUid: string;
+  actorEmail?: string;
+  action: string;
+  targetId?: string;
+  allowed: boolean;
+  details?: string;
+  timestamp: string;
+}
+
+export interface GenCDashboardData {
+  scope: 'all' | 'own';
+  profile: GenCProfile | null;
+  profiles: GenCProfile[];
+  applications: GenCApplication[];
+  agencies: GenCAgencyRecord[];
+  metrics: {
+    totalProfiles: number;
+    activeProfiles: number;
+    pendingApplications: number;
+    totalAgencies: number;
+    activeAgencies: number;
+    totalHosts: number;
+    totalMembers: number;
+    totalActiveRooms: number;
+  };
+  auditLogs: GenCAuditEntry[];
+}
+
+export interface UserProgramRoles {
+  isAdmin: boolean;
+  cp: { id: string; code: string; status: ProgramStatus } | null;
+  genc: { id: string; code: string; status: ProgramStatus } | null;
+  cpApplicationStatus?: 'pending' | 'approved' | 'rejected' | null;
+  gencApplicationStatus?: 'pending' | 'approved' | 'rejected' | null;
+}
+

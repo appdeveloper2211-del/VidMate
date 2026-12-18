@@ -4,7 +4,7 @@ import http from 'node:http';
 import { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { createApp } from './server';
+import { createApp, OWNER_ADMIN_EMAIL } from './server';
 
 async function jsonFetch(
   baseUrl: string,
@@ -1450,6 +1450,316 @@ async function runTests() {
       assert.ok(auditRes.body.adminEntries.some((e: any) => e.action === 'admin:settings_update'));
     } finally {
       await new Promise<void>((resolve) => adminServer.close(() => resolve()));
+    }
+
+    // 23. JSON 404 Fallback, Live Guest Invite/Mute/Flip/Isolation, and Separate CP & GenC Modules
+    const programApp = createApp({
+      persistencePath: null,
+      verifyFirebaseToken: async (idToken: string) => {
+        if (idToken === 'fb-owner') {
+          return { uid: 'prog-owner', email: OWNER_ADMIN_EMAIL, emailVerified: true, name: 'Super Admin' };
+        }
+        if (idToken === 'fb-cp-user') {
+          return { uid: 'prog-cp-user', email: 'cpuser@example.com', emailVerified: true, name: 'CP User' };
+        }
+        if (idToken === 'fb-genc-user') {
+          return { uid: 'prog-genc-user', email: 'gencuser@example.com', emailVerified: true, name: 'GenC User' };
+        }
+        if (idToken === 'fb-viewer-guest') {
+          return { uid: 'prog-guest-user', email: 'guest@example.com', emailVerified: true, name: 'Guest User' };
+        }
+        throw new Error('Invalid token');
+      },
+    });
+    const programServer = await new Promise<http.Server>((resolve) => {
+      const s = programApp.listen(0, () => resolve(s));
+    });
+    try {
+      const pAddr = programServer.address() as AddressInfo;
+      const pBase = `http://127.0.0.1:${pAddr.port}`;
+
+      // 23a. Unknown /api/* route returns clean JSON 404 (not HTML)
+      const unknownApi = await jsonFetch(pBase, '/api/does-not-exist-check');
+      assert.equal(unknownApi.status, 404);
+      assert.equal(unknownApi.body.error, 'API route not found');
+
+      // Sessions
+      const ownerS = await jsonFetch(pBase, '/api/auth/session', {
+        method: 'POST',
+        body: { firebaseIdToken: 'fb-owner', role: 'HOST' },
+      });
+      const cpS = await jsonFetch(pBase, '/api/auth/session', {
+        method: 'POST',
+        body: { firebaseIdToken: 'fb-cp-user', role: 'VIEWER' },
+      });
+      const gencS = await jsonFetch(pBase, '/api/auth/session', {
+        method: 'POST',
+        body: { firebaseIdToken: 'fb-genc-user', role: 'VIEWER' },
+      });
+      const guestS = await jsonFetch(pBase, '/api/auth/session', {
+        method: 'POST',
+        body: { firebaseIdToken: 'fb-viewer-guest', role: 'VIEWER' },
+      });
+      const ownerT = ownerS.body.token as string;
+      const cpT = cpS.body.token as string;
+      const gencT = gencS.body.token as string;
+      const guestT = guestS.body.token as string;
+
+      // 23b. Live Guest Full Lifecycle + Cross-Stream Isolation + Like
+      const hostStream1 = await jsonFetch(pBase, '/api/live/streams', {
+        method: 'POST',
+        token: ownerT,
+        body: { title: 'Stage One Live', category: 'Popular' },
+      });
+      assert.equal(hostStream1.status, 201);
+      const s1Id = hostStream1.body.stream.id as string;
+      const s1Chan = hostStream1.body.stream.channelName as string;
+
+      await jsonFetch(pBase, `/api/live/streams/${s1Id}/join`, { method: 'POST', token: guestT });
+
+      // Like action increments likes
+      const likeRes = await jsonFetch(pBase, `/api/live/streams/${s1Id}/action`, {
+        method: 'POST',
+        token: guestT,
+        body: { action: 'like', count: 3 },
+      });
+      assert.equal(likeRes.status, 200);
+      assert.equal(likeRes.body.stream.likes, 3);
+
+      // Request -> Cancel guest request
+      await jsonFetch(pBase, `/api/live/streams/${s1Id}/action`, {
+        method: 'POST',
+        token: guestT,
+        body: { action: 'request_guest' },
+      });
+      const cancelledReq = await jsonFetch(pBase, `/api/live/streams/${s1Id}/action`, {
+        method: 'POST',
+        token: guestT,
+        body: { action: 'cancel_guest_request' },
+      });
+      assert.equal(cancelledReq.status, 200);
+      assert.equal(cancelledReq.body.stream.guestRequests.length, 0);
+
+      // Invite -> Reject
+      const inv1 = await jsonFetch(pBase, `/api/live/streams/${s1Id}/action`, {
+        method: 'POST',
+        token: ownerT,
+        body: { action: 'invite_guest', targetUserId: 'prog-guest-user', targetUsername: 'Guest User' },
+      });
+      assert.equal(inv1.status, 200);
+      assert.equal(inv1.body.stream.guestInvites.length, 1);
+
+      const rejInv = await jsonFetch(pBase, `/api/live/streams/${s1Id}/action`, {
+        method: 'POST',
+        token: guestT,
+        body: { action: 'reject_guest_invite' },
+      });
+      assert.equal(rejInv.status, 200);
+      assert.equal(rejInv.body.stream.guestInvites.length, 0);
+
+      // Invite -> Accept -> Upgrade to GUEST -> Host mute -> Flip camera -> Remove
+      await jsonFetch(pBase, `/api/live/streams/${s1Id}/action`, {
+        method: 'POST',
+        token: ownerT,
+        body: { action: 'invite_guest', targetUserId: 'prog-guest-user', targetUsername: 'Guest User' },
+      });
+      const accInv = await jsonFetch(pBase, `/api/live/streams/${s1Id}/action`, {
+        method: 'POST',
+        token: guestT,
+        body: { action: 'accept_guest_invite' },
+      });
+      assert.equal(accInv.status, 200);
+      assert.equal(accInv.body.stream.approvedGuests.length, 1);
+
+      const guestRoleS = await jsonFetch(pBase, '/api/auth/session', {
+        method: 'POST',
+        body: { firebaseIdToken: 'fb-viewer-guest', role: 'GUEST', guestApproved: true },
+      });
+      const guestRoleT = guestRoleS.body.token as string;
+
+      // Cross-stream isolation: guest CANNOT publish into a DIFFERENT stream even with guestApproved:true
+      const hostStream2 = await jsonFetch(pBase, '/api/live/streams', {
+        method: 'POST',
+        token: ownerT,
+        body: { title: 'Stage Two Live', category: 'Popular' },
+      });
+      const s2Id = hostStream2.body.stream.id as string;
+      const crossStreamTok = await jsonFetch(pBase, '/api/agora/token', {
+        method: 'POST',
+        token: guestRoleT,
+        body: { channelName: hostStream2.body.stream.channelName, channelType: 'live', resourceId: s2Id, requestedRole: 'publisher' },
+      });
+      assert.equal(crossStreamTok.status, 403, 'Stale guestApproved must NOT grant publisher token on another stream');
+
+      // Re-invite on s2, accept, host mute, flip camera, remove
+      await jsonFetch(pBase, `/api/live/streams/${s2Id}/action`, {
+        method: 'POST',
+        token: ownerT,
+        body: { action: 'invite_guest', targetUserId: 'prog-guest-user', targetUsername: 'Guest User' },
+      });
+      await jsonFetch(pBase, `/api/live/streams/${s2Id}/action`, {
+        method: 'POST',
+        token: guestRoleT,
+        body: { action: 'accept_guest_invite' },
+      });
+      const muteRes = await jsonFetch(pBase, `/api/live/streams/${s2Id}/action`, {
+        method: 'POST',
+        token: ownerT,
+        body: { action: 'host_mute_guest', targetUserId: 'prog-guest-user', muted: true },
+      });
+      assert.equal(muteRes.status, 200);
+      assert.equal(muteRes.body.stream.approvedGuests[0].muted, true);
+
+      const flipRes = await jsonFetch(pBase, `/api/live/streams/${s2Id}/action`, {
+        method: 'POST',
+        token: guestRoleT,
+        body: { action: 'guest_flip_camera', facing: 'environment' },
+      });
+      assert.equal(flipRes.status, 200);
+      assert.equal(flipRes.body.stream.approvedGuests[0].facing, 'environment');
+
+      const rmRes = await jsonFetch(pBase, `/api/live/streams/${s2Id}/action`, {
+        method: 'POST',
+        token: ownerT,
+        body: { action: 'remove_guest', targetUserId: 'prog-guest-user' },
+      });
+      assert.equal(rmRes.status, 200);
+      assert.equal(rmRes.body.stream.approvedGuests.length, 0);
+
+      // 23c. Separate CP Module RBAC + Approval + Commission Ledger + Cross-Role Separation
+      const cpApply = await jsonFetch(pBase, '/api/cp/apply', {
+        method: 'POST',
+        token: cpT,
+        body: { name: 'Alpha CP Partner', email: 'cpuser@example.com', note: 'Applying for CP' },
+      });
+      assert.equal(cpApply.status, 201);
+      const cpAppId = cpApply.body.application.id as string;
+
+      const cpSelfApprove = await jsonFetch(pBase, `/api/admin/cp/applications/${cpAppId}/review`, {
+        method: 'POST',
+        token: cpT,
+        body: { decision: 'approve' },
+      });
+      assert.equal(cpSelfApprove.status, 403, 'Non-admin cannot approve CP application');
+
+      const cpAdminApprove = await jsonFetch(pBase, `/api/admin/cp/applications/${cpAppId}/review`, {
+        method: 'POST',
+        token: ownerT,
+        body: { decision: 'approve' },
+      });
+      assert.equal(cpAdminApprove.status, 200);
+      const cpId = cpAdminApprove.body.profile.id as string;
+
+      const cpDash = await jsonFetch(pBase, '/api/cp/dashboard', { token: cpT });
+      assert.equal(cpDash.status, 200);
+      assert.equal(cpDash.body.scope, 'own');
+
+      const cpDeniedGenC = await jsonFetch(pBase, '/api/genc/dashboard', { token: cpT });
+      assert.equal(cpDeniedGenC.status, 403, 'Active CP user must NOT access GenC dashboard');
+
+      const cpLedger = await jsonFetch(pBase, '/api/admin/cp/commissions', {
+        method: 'POST',
+        token: ownerT,
+        body: { cpId, amount: 250, currency: 'USD', status: 'pending_confirmation', note: 'Manual entry' },
+      });
+      assert.equal(cpLedger.status, 201);
+      assert.equal(cpLedger.body.profile.totalRecordedAmount, 250);
+
+      const cpSuspend = await jsonFetch(pBase, `/api/admin/cp/profiles/${cpId}/status`, {
+        method: 'POST',
+        token: ownerT,
+        body: { status: 'suspended', reason: 'Audit check' },
+      });
+      assert.equal(cpSuspend.status, 200);
+      const cpDashBlocked = await jsonFetch(pBase, '/api/cp/dashboard', { token: cpT });
+      assert.equal(cpDashBlocked.status, 403, 'Suspended CP blocked from dashboard');
+      await jsonFetch(pBase, `/api/admin/cp/profiles/${cpId}/status`, {
+        method: 'POST',
+        token: ownerT,
+        body: { status: 'active', reason: 'Reactivated' },
+      });
+
+      const cpAudit = await jsonFetch(pBase, '/api/admin/cp/audit', { token: ownerT });
+      assert.equal(cpAudit.status, 200);
+      assert.ok(cpAudit.body.entries.some((e: any) => e.action === 'admin:cp_commission_record'));
+
+      // 23d. Separate GenC Module RBAC + Agency Listing Privacy + Cross-Role Separation
+      const gencApply = await jsonFetch(pBase, '/api/genc/apply', {
+        method: 'POST',
+        token: gencT,
+        body: { name: 'Beta GenC Lead', email: 'gencuser@example.com', region: 'Middle East', note: 'Managing live agencies' },
+      });
+      assert.equal(gencApply.status, 201);
+      const gencAppId = gencApply.body.application.id as string;
+
+      const gencApprove = await jsonFetch(pBase, `/api/admin/genc/applications/${gencAppId}/review`, {
+        method: 'POST',
+        token: ownerT,
+        body: { decision: 'approve' },
+      });
+      assert.equal(gencApprove.status, 200);
+
+      const gencDeniedCp = await jsonFetch(pBase, '/api/cp/dashboard', { token: gencT });
+      assert.equal(gencDeniedCp.status, 403, 'Active GenC user must NOT access CP dashboard');
+
+      const agencyCreate = await jsonFetch(pBase, '/api/genc/agencies', {
+        method: 'POST',
+        token: gencT,
+        body: {
+          name: 'Lenzo Royal Agency',
+          region: 'Middle East',
+          representativeName: 'Private Rep',
+          representativeContact: '+971-50-000-0000',
+          hostsCount: 18,
+          memberCount: 120,
+          activeRoomsCount: 4,
+          performanceScore: 95,
+        },
+      });
+      assert.equal(agencyCreate.status, 201);
+      const agId = agencyCreate.body.agency.id as string;
+
+      // Public directory hides private representative contact
+      const pubDir = await jsonFetch(pBase, '/api/genc/agencies');
+      assert.equal(pubDir.status, 200);
+      assert.equal(pubDir.body.agencies.length, 1);
+      assert.equal(pubDir.body.agencies[0].representativeContact, undefined, 'Public directory must hide private rep contact');
+
+      // Assigned GenC & Admin DO see private representative contact
+      const privDir = await jsonFetch(pBase, '/api/genc/agencies', { token: gencT });
+      assert.equal(privDir.body.agencies[0].representativeContact, '+971-50-000-0000');
+
+      // Unauthorized user cannot edit agency
+      const unauthEdit = await jsonFetch(pBase, `/api/genc/agencies/${agId}`, {
+        method: 'PUT',
+        token: cpT,
+        body: { name: 'Hacked Agency' },
+      });
+      assert.equal(unauthEdit.status, 403);
+
+      // Disable & reactivate agency
+      const disAg = await jsonFetch(pBase, `/api/genc/agencies/${agId}/status`, {
+        method: 'POST',
+        token: gencT,
+        body: { status: 'disabled', reason: 'Maintenance' },
+      });
+      assert.equal(disAg.status, 200);
+      assert.equal(disAg.body.agency.status, 'disabled');
+
+      const pubAfterDisable = await jsonFetch(pBase, '/api/genc/agencies');
+      assert.equal(pubAfterDisable.body.agencies.length, 0, 'Disabled agency hidden from public directory');
+
+      const rolesCheck = await jsonFetch(pBase, '/api/auth/roles', { token: cpT });
+      assert.equal(rolesCheck.status, 200);
+      assert.equal(rolesCheck.body.cp.status, 'active');
+      assert.equal(rolesCheck.body.genc, null);
+
+      const gencAudit = await jsonFetch(pBase, '/api/admin/genc/audit', { token: ownerT });
+      assert.equal(gencAudit.status, 200);
+      assert.ok(gencAudit.body.entries.some((e: any) => e.action === 'genc:agency_create'));
+      assert.ok(s1Chan.startsWith('live_'));
+    } finally {
+      await new Promise<void>((resolve) => programServer.close(() => resolve()));
     }
 
     console.log('ALL BACKEND & SECURITY INTEGRATION TESTS PASSED (100%).');

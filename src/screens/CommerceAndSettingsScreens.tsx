@@ -23,6 +23,8 @@ import {
   LogOut,
   X,
   Palette,
+  Briefcase,
+  Building2,
 } from 'lucide-react';
 import {
   COIN_PACKAGES,
@@ -844,6 +846,37 @@ export const SettingsScreen: React.FC<{
             <ChevronRight className="w-4 h-4 text-amber-600 dark:text-[#F5B82E]" />
           </button>
         )}
+
+        {/* Separate CP Portal & GenC Agency Directory Entries */}
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={() => onNavigate('cp')}
+            className="vm-card rounded-2xl px-3 py-2.5 flex items-center gap-2 hover:brightness-110 transition-all text-left"
+          >
+            <div className="w-7 h-7 rounded-full bg-amber-500/20 border border-[#F5B82E]/50 flex items-center justify-center text-[#F5B82E] shrink-0">
+              <Briefcase className="w-3.5 h-3.5" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-[12px] font-bold text-slate-900 dark:text-white truncate">CP Portal</div>
+              <div className="text-[9px] text-slate-500 dark:text-zinc-400 truncate">Separate Role</div>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onNavigate('genc')}
+            className="vm-card rounded-2xl px-3 py-2.5 flex items-center gap-2 hover:brightness-110 transition-all text-left"
+          >
+            <div className="w-7 h-7 rounded-full bg-red-500/20 border border-[#FF3847]/50 flex items-center justify-center text-[#FF3847] shrink-0">
+              <Building2 className="w-3.5 h-3.5" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-[12px] font-bold text-slate-900 dark:text-white truncate">GenC Agencies</div>
+              <div className="text-[9px] text-slate-500 dark:text-zinc-400 truncate">Directory</div>
+            </div>
+          </button>
+        </div>
 
         {/* App Theme (10 Themes) Picker */}
         <button

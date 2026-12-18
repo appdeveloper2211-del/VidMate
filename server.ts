@@ -83,7 +83,21 @@ export interface ServerLiveStream {
   hostMicOn: boolean;
   cameraFacing: 'user' | 'environment';
   guestRequests: { userId: string; username: string; avatar?: string }[];
-  approvedGuests: { userId: string; username: string; avatar?: string; muted: boolean; camOn: boolean }[];
+  guestInvites?: {
+    userId: string;
+    username: string;
+    avatar?: string;
+    invitedBy: string;
+    invitedAt: string;
+  }[];
+  approvedGuests: {
+    userId: string;
+    username: string;
+    avatar?: string;
+    muted: boolean;
+    camOn: boolean;
+    facing?: 'user' | 'environment';
+  }[];
   mutedUsers: string[];
   blockedUsers: string[];
   comments: Array<{ id: string; user: string; text: string; badge?: string; isGift?: boolean; giftCombo?: number }>;
@@ -351,21 +365,37 @@ export interface AuditEntry {
 
 // Initialize Firebase Admin safely
 let firebaseAdminReady = false;
+let firebaseInitWarning: string | null = null;
 try {
   if (!getApps().length) {
     const projectId = process.env.FIREBASE_PROJECT_ID || 'gen-lang-client-0373679490';
     const rawSa = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
-    if (rawSa && rawSa.trim().startsWith('{')) {
-      initializeApp({
-        credential: cert(JSON.parse(rawSa)),
-        projectId,
-      });
+    if (rawSa && rawSa.trim().length > 0) {
+      if (rawSa.trim().startsWith('{')) {
+        try {
+          const parsedSa = JSON.parse(rawSa);
+          initializeApp({
+            credential: cert(parsedSa),
+            projectId,
+          });
+        } catch {
+          firebaseInitWarning = 'FIREBASE_SERVICE_ACCOUNT_JSON is not valid JSON; falling back to application default credentials.';
+          console.warn(`[VidMate LIVE] ${firebaseInitWarning}`);
+          initializeApp({ projectId });
+        }
+      } else {
+        firebaseInitWarning = 'FIREBASE_SERVICE_ACCOUNT_JSON does not appear to be JSON; falling back to application default credentials.';
+        console.warn(`[VidMate LIVE] ${firebaseInitWarning}`);
+        initializeApp({ projectId });
+      }
     } else {
       initializeApp({ projectId });
     }
   }
   firebaseAdminReady = true;
-} catch {
+} catch (err) {
+  firebaseInitWarning = err instanceof Error ? err.message : 'Firebase Admin initialization failed';
+  console.warn(`[VidMate LIVE] Firebase Admin init warning: ${firebaseInitWarning}`);
   firebaseAdminReady = false;
 }
 
@@ -738,6 +768,128 @@ export function createApp(options: CreateAppOptions = {}) {
   const adminWalletTransactions: ServerAdminWalletTx[] = [];
   const adminAuditLogs: ServerAdminAuditEntry[] = [];
   const idempotencyStore = new Map<string, { status: number; body: Record<string, unknown> }>();
+
+  // Separate CP & GenC program stores (NEVER merged)
+  type ProgramStatus = 'pending' | 'active' | 'disabled' | 'suspended' | 'rejected';
+  interface ServerCpProfile {
+    id: string;
+    userId: string;
+    name: string;
+    email: string;
+    code: string;
+    status: ProgramStatus;
+    assignedAgencyIds: string[];
+    managedUserIds: string[];
+    representativeName?: string;
+    representativeContact?: string;
+    notes?: string;
+    totalRecordedAmount: number;
+    createdAt: string;
+    updatedAt: string;
+  }
+  interface ServerCpApplication {
+    id: string;
+    userId: string;
+    name: string;
+    email: string;
+    representativeName?: string;
+    representativeContact?: string;
+    note: string;
+    status: 'pending' | 'approved' | 'rejected';
+    reviewNote?: string;
+    reviewedBy?: string;
+    reviewedAt?: string;
+    createdAt: string;
+  }
+  interface ServerCpCommissionRecord {
+    id: string;
+    cpId: string;
+    cpName: string;
+    amount: number;
+    currency: 'COINS' | 'USD';
+    status: 'pending_confirmation' | 'recorded';
+    reference?: string;
+    note: string;
+    createdBy: string;
+    createdAt: string;
+  }
+  interface ServerCpAuditEntry {
+    id: string;
+    actorUid: string;
+    actorEmail?: string;
+    action: string;
+    targetId?: string;
+    allowed: boolean;
+    details?: string;
+    timestamp: string;
+  }
+  interface ServerGenCProfile {
+    id: string;
+    userId: string;
+    name: string;
+    email: string;
+    code: string;
+    status: ProgramStatus;
+    assignedAgencyIds: string[];
+    notes?: string;
+    createdAt: string;
+    updatedAt: string;
+  }
+  interface ServerGenCApplication {
+    id: string;
+    userId: string;
+    name: string;
+    email: string;
+    region?: string;
+    note: string;
+    status: 'pending' | 'approved' | 'rejected';
+    reviewNote?: string;
+    reviewedBy?: string;
+    reviewedAt?: string;
+    createdAt: string;
+  }
+  interface ServerGenCAgencyRecord {
+    id: string;
+    agencyCode: string;
+    name: string;
+    logoUrl?: string;
+    ownerUid: string;
+    ownerName: string;
+    representativeName?: string;
+    representativeContact?: string;
+    region: string;
+    status: ProgramStatus;
+    memberCount: number;
+    hostsCount: number;
+    activeRoomsCount: number;
+    performanceScore: number;
+    monthlyPoints: number;
+    assignedGenCId?: string;
+    assignedCpId?: string;
+    notes?: string;
+    createdAt: string;
+    updatedAt: string;
+  }
+  interface ServerGenCAuditEntry {
+    id: string;
+    actorUid: string;
+    actorEmail?: string;
+    action: string;
+    targetId?: string;
+    allowed: boolean;
+    details?: string;
+    timestamp: string;
+  }
+
+  const cpProfiles = new Map<string, ServerCpProfile>();
+  const cpApplications: ServerCpApplication[] = [];
+  const cpCommissionRecords: ServerCpCommissionRecord[] = [];
+  const cpAuditLogs: ServerCpAuditEntry[] = [];
+
+  const gencProfiles = new Map<string, ServerGenCProfile>();
+  const gencApplications: ServerGenCApplication[] = [];
+  const gencAgencies = new Map<string, ServerGenCAgencyRecord>();
+  const gencAuditLogs: ServerGenCAuditEntry[] = [];
   const sandboxProfiles = new Map<string, ServerUserProfile>([
     [
       'test_host_01',
@@ -1006,6 +1158,36 @@ export function createApp(options: CreateAppOptions = {}) {
       if (Array.isArray(parsed.adminAuditLogs)) {
         adminAuditLogs.push(...parsed.adminAuditLogs.slice(0, 500));
       }
+      if (Array.isArray(parsed.cpProfiles)) {
+        for (const [k, v] of parsed.cpProfiles) {
+          if (k && v) cpProfiles.set(String(k), v);
+        }
+      }
+      if (Array.isArray(parsed.cpApplications)) {
+        cpApplications.push(...parsed.cpApplications.slice(0, 500));
+      }
+      if (Array.isArray(parsed.cpCommissionRecords)) {
+        cpCommissionRecords.push(...parsed.cpCommissionRecords.slice(0, 1000));
+      }
+      if (Array.isArray(parsed.cpAuditLogs)) {
+        cpAuditLogs.push(...parsed.cpAuditLogs.slice(0, 500));
+      }
+      if (Array.isArray(parsed.gencProfiles)) {
+        for (const [k, v] of parsed.gencProfiles) {
+          if (k && v) gencProfiles.set(String(k), v);
+        }
+      }
+      if (Array.isArray(parsed.gencApplications)) {
+        gencApplications.push(...parsed.gencApplications.slice(0, 500));
+      }
+      if (Array.isArray(parsed.gencAgencies)) {
+        for (const [k, v] of parsed.gencAgencies) {
+          if (k && v) gencAgencies.set(String(k), v);
+        }
+      }
+      if (Array.isArray(parsed.gencAuditLogs)) {
+        gencAuditLogs.push(...parsed.gencAuditLogs.slice(0, 500));
+      }
     } catch (err) {
       console.error('Failed to load persisted store:', err);
     }
@@ -1042,6 +1224,14 @@ export function createApp(options: CreateAppOptions = {}) {
         adminNotificationsHistory: adminNotificationsHistory.slice(0, 200),
         adminWalletTransactions: adminWalletTransactions.slice(0, 500),
         adminAuditLogs: adminAuditLogs.slice(0, 500),
+        cpProfiles: Array.from(cpProfiles.entries()),
+        cpApplications: cpApplications.slice(0, 500),
+        cpCommissionRecords: cpCommissionRecords.slice(0, 1000),
+        cpAuditLogs: cpAuditLogs.slice(0, 500),
+        gencProfiles: Array.from(gencProfiles.entries()),
+        gencApplications: gencApplications.slice(0, 500),
+        gencAgencies: Array.from(gencAgencies.entries()),
+        gencAuditLogs: gencAuditLogs.slice(0, 500),
       });
       const tmpPath = `${persistencePath}.${process.pid}.tmp`;
       fs.writeFileSync(tmpPath, payload, 'utf8');
@@ -1206,6 +1396,10 @@ export function createApp(options: CreateAppOptions = {}) {
         endedStreamIds.add(stream.id);
         stream.approvedGuests = [];
         stream.guestRequests = [];
+        stream.guestInvites = [];
+        sessions.forEach((s) => {
+          s.guestApproved = false;
+        });
         changed = true;
         broadcastRealtimeEvent('stream_updated', { streamId: stream.id, isLive: false });
         return;
@@ -1219,6 +1413,7 @@ export function createApp(options: CreateAppOptions = {}) {
           return now - lastSeen <= VIEWER_STALE_MS;
         });
         if (stream.viewerIds.length !== prevCount) {
+          const removedGuests = stream.approvedGuests.filter((g) => !stream.viewerIds.includes(g.userId));
           Object.keys(stream.viewerHeartbeats).forEach((vid) => {
             if (!stream.viewerIds.includes(vid)) {
               delete stream.viewerHeartbeats![vid];
@@ -1226,6 +1421,15 @@ export function createApp(options: CreateAppOptions = {}) {
           });
           stream.approvedGuests = stream.approvedGuests.filter((g) => stream.viewerIds.includes(g.userId));
           stream.guestRequests = stream.guestRequests.filter((r) => stream.viewerIds.includes(r.userId));
+          if (stream.guestInvites) {
+            stream.guestInvites = stream.guestInvites.filter((inv) => stream.viewerIds.includes(inv.userId));
+          }
+          if (removedGuests.length > 0) {
+            const removedIds = new Set(removedGuests.map((g) => g.userId));
+            sessions.forEach((s) => {
+              if (removedIds.has(s.userId)) s.guestApproved = false;
+            });
+          }
           stream.viewers = Math.max(1, stream.viewerIds.length);
           changed = true;
           broadcastRealtimeEvent('stream_updated', { streamId: stream.id, isLive: stream.isLive });
@@ -1328,7 +1532,17 @@ export function createApp(options: CreateAppOptions = {}) {
     stream: ServerLiveStream,
     action: string
   ): { allowed: boolean; reason?: string } {
-    const viewerActions = new Set(['follow', 'comment', 'gift', 'request_guest', 'leave']);
+    const viewerActions = new Set([
+      'follow',
+      'comment',
+      'like',
+      'gift',
+      'request_guest',
+      'cancel_guest_request',
+      'accept_guest_invite',
+      'reject_guest_invite',
+      'leave',
+    ]);
     if (viewerActions.has(action)) {
       if (stream.blockedUsers.includes(session.userId)) {
         return { allowed: false, reason: 'You are blocked from this livestream' };
@@ -1345,8 +1559,16 @@ export function createApp(options: CreateAppOptions = {}) {
 
     if (session.role === 'CO_HOST') {
       const g = session.coHostGrants;
-      if (action === 'toggle_mic' && g.canManageMics) return { allowed: true };
-      if ((action === 'accept_guest' || action === 'reject_guest' || action === 'remove_guest') && g.canManageGuests) {
+      if ((action === 'toggle_mic' || action === 'host_mute_guest') && g.canManageMics) {
+        return { allowed: true };
+      }
+      if (
+        (action === 'accept_guest' ||
+          action === 'reject_guest' ||
+          action === 'remove_guest' ||
+          action === 'invite_guest') &&
+        g.canManageGuests
+      ) {
         return { allowed: true };
       }
       if ((action === 'mute_viewer' || action === 'remove_viewer') && g.canModerateChat) {
@@ -1363,8 +1585,7 @@ export function createApp(options: CreateAppOptions = {}) {
     }
 
     if (session.role === 'GUEST') {
-      const isApproved =
-        session.guestApproved || stream.approvedGuests.some((g) => g.userId === session.userId);
+      const isApproved = stream.approvedGuests.some((g) => g.userId === session.userId);
       if (
         (action === 'guest_camera' ||
           action === 'guest_mic' ||
@@ -1751,7 +1972,7 @@ export function createApp(options: CreateAppOptions = {}) {
     if (originAllowed && rawOrigin) {
       res.setHeader('Access-Control-Allow-Origin', rawOrigin);
       res.setHeader('Vary', 'Origin');
-      res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS');
+      res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
       res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization,Idempotency-Key');
       res.setHeader('Access-Control-Max-Age', '86400');
     }
@@ -1798,8 +2019,12 @@ export function createApp(options: CreateAppOptions = {}) {
       timestamp: new Date().toISOString(),
       firebaseAdminReady,
       firebaseAdminCredentialSource: hasSaJson ? 'service-account-json' : 'application-default',
+      firebaseInitWarning,
       ownerAdminConfigured: Boolean(OWNER_ADMIN_EMAIL),
       agoraConfigured: Boolean(process.env.AGORA_APP_ID && process.env.AGORA_APP_CERTIFICATE),
+      persistenceConfigured: Boolean(persistencePath),
+      uptimeSeconds: Math.floor(process.uptime()),
+      nodeVersion: process.version,
       appSettingsVersion: appSettingsStore.updatedAt,
       capabilities: [
         'auth',
@@ -1818,6 +2043,9 @@ export function createApp(options: CreateAppOptions = {}) {
         'wallet',
         'reports',
         'audit',
+        'cp',
+        'genc',
+        'agencies',
       ],
     });
   });
@@ -1828,6 +2056,26 @@ export function createApp(options: CreateAppOptions = {}) {
       isAdmin: isVerifiedOwnerSession(session),
       email: session.email || null,
       emailVerified: Boolean(session.emailVerified),
+    });
+  });
+
+  const findCpProfileByUser = (userId: string) =>
+    Array.from(cpProfiles.values()).find((p) => p.userId === userId) || null;
+  const findGenCProfileByUser = (userId: string) =>
+    Array.from(gencProfiles.values()).find((p) => p.userId === userId) || null;
+
+  app.get('/api/auth/roles', requireSession, (req: AuthedRequest, res: Response) => {
+    const session = req.vmSession!;
+    const cp = findCpProfileByUser(session.userId);
+    const genc = findGenCProfileByUser(session.userId);
+    const cpApp = cpApplications.find((a) => a.userId === session.userId);
+    const gencApp = gencApplications.find((a) => a.userId === session.userId);
+    res.json({
+      isAdmin: isVerifiedOwnerSession(session),
+      cp: cp ? { id: cp.id, code: cp.code, status: cp.status } : null,
+      genc: genc ? { id: genc.id, code: genc.code, status: genc.status } : null,
+      cpApplicationStatus: cpApp ? cpApp.status : null,
+      gencApplicationStatus: gencApp ? gencApp.status : null,
     });
   });
 
@@ -2225,23 +2473,28 @@ export function createApp(options: CreateAppOptions = {}) {
     if (channelType === 'live') {
       const stream = resourceId ? liveStreams.get(resourceId) : undefined;
       if (session.role === 'HOST') {
-        isAuthorizedPublisher = !stream || stream.hostId === session.userId;
+        isAuthorizedPublisher = !stream || (stream.isLive && stream.hostId === session.userId);
       } else if (session.role === 'GUEST') {
-        isAuthorizedPublisher =
-          session.guestApproved ||
-          Boolean(stream?.approvedGuests.some((g) => g.userId === session.userId));
+        // Strict per-stream authorization: never trust stale session.guestApproved across streams
+        isAuthorizedPublisher = stream
+          ? stream.isLive && stream.approvedGuests.some((g) => g.userId === session.userId)
+          : session.guestApproved;
       }
     } else {
       const room = resourceId ? roomsStore.get(resourceId) : undefined;
       const roomMember = room?.members.find((m) => m.id === session.userId);
       const isSeated = Boolean(room?.seats.some((s) => s.occupantId === session.userId));
       if (session.role === 'HOST' || room?.hostId === session.userId) {
-        isAuthorizedPublisher = !room || room.hostId === session.userId;
+        isAuthorizedPublisher = !room || (room.status === 'active' && room.hostId === session.userId);
+      } else if (room) {
+        isAuthorizedPublisher =
+          room.status === 'active' &&
+          !room.bannedUsers.includes(session.userId) &&
+          (isSeated ||
+            roomMember?.role === 'co-host' ||
+            roomMember?.role === 'admin' ||
+            roomMember?.role === 'participant');
       } else if (
-        isSeated ||
-        roomMember?.role === 'co-host' ||
-        roomMember?.role === 'admin' ||
-        roomMember?.role === 'participant' ||
         session.role === 'CO_HOST' ||
         session.role === 'PARTICIPANT' ||
         (session.role === 'GUEST' && session.guestApproved)
@@ -2378,6 +2631,7 @@ export function createApp(options: CreateAppOptions = {}) {
       hostMicOn: true,
       cameraFacing: 'user',
       guestRequests: [],
+      guestInvites: [],
       approvedGuests: [],
       mutedUsers: [],
       blockedUsers: [],
@@ -2437,6 +2691,7 @@ export function createApp(options: CreateAppOptions = {}) {
           hostMicOn: true,
           cameraFacing: 'user',
           guestRequests: [],
+          guestInvites: [],
           approvedGuests: [],
           mutedUsers: [],
           blockedUsers: [],
@@ -2510,8 +2765,13 @@ export function createApp(options: CreateAppOptions = {}) {
       if (req.body?.hostEnd === true) {
         stream.isLive = false;
         endedStreamIds.add(stream.id);
+        const guestIds = new Set(stream.approvedGuests.map((g) => g.userId));
         stream.approvedGuests = [];
         stream.guestRequests = [];
+        stream.guestInvites = [];
+        sessions.forEach((s) => {
+          if (guestIds.has(s.userId)) s.guestApproved = false;
+        });
         schedulePersist(true);
         const enriched = enrichStream(stream);
         broadcastRealtimeEvent('streams_updated', { streamId: stream.id, action: 'ended' });
@@ -2526,6 +2786,12 @@ export function createApp(options: CreateAppOptions = {}) {
     if (stream.viewerHeartbeats) delete stream.viewerHeartbeats[session.userId];
     stream.approvedGuests = stream.approvedGuests.filter((g) => g.userId !== session.userId);
     stream.guestRequests = stream.guestRequests.filter((r) => r.userId !== session.userId);
+    if (stream.guestInvites) {
+      stream.guestInvites = stream.guestInvites.filter((inv) => inv.userId !== session.userId);
+    }
+    sessions.forEach((s) => {
+      if (s.userId === session.userId) s.guestApproved = false;
+    });
     stream.viewers = Math.max(1, stream.viewerIds.length);
     schedulePersist();
     const enriched = enrichStream(stream);
@@ -2555,8 +2821,13 @@ export function createApp(options: CreateAppOptions = {}) {
     }
     stream.isLive = false;
     endedStreamIds.add(stream.id);
+    const guestIds = new Set(stream.approvedGuests.map((g) => g.userId));
     stream.approvedGuests = [];
     stream.guestRequests = [];
+    stream.guestInvites = [];
+    sessions.forEach((s) => {
+      if (guestIds.has(s.userId)) s.guestApproved = false;
+    });
     recordAudit({ userId: session.userId, role: session.role, action: 'live:end_live', resourceId: stream.id, allowed: true });
     schedulePersist(true);
     const enriched = enrichStream(stream);
@@ -2594,10 +2865,19 @@ export function createApp(options: CreateAppOptions = {}) {
     if (stream.hostId === session.userId) stream.hostLastHeartbeatAt = now;
     const actorProf = getOrCreateProfile(session.userId, session.username, session.avatar);
 
+    if (!Array.isArray(stream.guestInvites)) stream.guestInvites = [];
+    const MAX_LIVE_GUESTS = 6;
+
     if (action === 'end_live') {
       stream.isLive = false;
       endedStreamIds.add(stream.id);
+      const guestIds = new Set(stream.approvedGuests.map((g) => g.userId));
       stream.approvedGuests = [];
+      stream.guestRequests = [];
+      stream.guestInvites = [];
+      sessions.forEach((s) => {
+        if (guestIds.has(s.userId)) s.guestApproved = false;
+      });
     }
     if (action === 'start_own_live') stream.isLive = true;
     if (action === 'toggle_camera') {
@@ -2619,6 +2899,13 @@ export function createApp(options: CreateAppOptions = {}) {
     }
     if (action === 'update_title' && req.body?.title) {
       stream.title = String(req.body.title).slice(0, 80);
+    }
+    if (action === 'like') {
+      const inc =
+        typeof req.body?.count === 'number' && Number.isFinite(req.body.count)
+          ? Math.max(1, Math.min(20, Math.floor(req.body.count)))
+          : 1;
+      stream.likes = (stream.likes || 0) + inc;
     }
     if (action === 'comment' && req.body?.text) {
       stream.comments.push({
@@ -2643,7 +2930,10 @@ export function createApp(options: CreateAppOptions = {}) {
       }
     }
     if (action === 'request_guest') {
-      if (!stream.guestRequests.some((r) => r.userId === session.userId)) {
+      if (
+        !stream.approvedGuests.some((g) => g.userId === session.userId) &&
+        !stream.guestRequests.some((r) => r.userId === session.userId)
+      ) {
         stream.guestRequests.push({
           userId: session.userId,
           username: actorProf.name,
@@ -2651,11 +2941,76 @@ export function createApp(options: CreateAppOptions = {}) {
         });
       }
     }
+    if (action === 'cancel_guest_request') {
+      stream.guestRequests = stream.guestRequests.filter((r) => r.userId !== session.userId);
+    }
+    if (action === 'invite_guest') {
+      const targetId = String(req.body?.targetUserId || '').trim();
+      if (!targetId || targetId === stream.hostId) {
+        res.status(400).json({ error: 'Valid targetUserId required to invite a guest' });
+        return;
+      }
+      if (stream.approvedGuests.length >= MAX_LIVE_GUESTS) {
+        res.status(400).json({ error: `Stage is full (maximum ${MAX_LIVE_GUESTS} guests)` });
+        return;
+      }
+      const targetProf = serverProfiles.get(targetId) || sandboxProfiles.get(targetId);
+      const targetName = targetProf?.name || String(req.body?.targetUsername || 'Guest');
+      if (
+        !stream.approvedGuests.some((g) => g.userId === targetId) &&
+        !stream.guestInvites.some((inv) => inv.userId === targetId)
+      ) {
+        stream.guestInvites.push({
+          userId: targetId,
+          username: targetName,
+          avatar: targetProf?.avatar || DEFAULT_SVG_AVATAR,
+          invitedBy: actorProf.name,
+          invitedAt: new Date(now).toISOString(),
+        });
+      }
+    }
+    if (action === 'accept_guest_invite') {
+      const invite = stream.guestInvites.find((inv) => inv.userId === session.userId);
+      if (!invite) {
+        res.status(404).json({ error: 'No pending guest invitation found for your account' });
+        return;
+      }
+      if (stream.approvedGuests.length >= MAX_LIVE_GUESTS) {
+        res.status(400).json({ error: `Stage is full (maximum ${MAX_LIVE_GUESTS} guests)` });
+        return;
+      }
+      stream.guestInvites = stream.guestInvites.filter((inv) => inv.userId !== session.userId);
+      stream.guestRequests = stream.guestRequests.filter((r) => r.userId !== session.userId);
+      if (!stream.approvedGuests.some((g) => g.userId === session.userId)) {
+        stream.approvedGuests.push({
+          userId: session.userId,
+          username: actorProf.name,
+          avatar: actorProf.avatar || DEFAULT_SVG_AVATAR,
+          muted: false,
+          camOn: true,
+          facing: 'user',
+        });
+      }
+      sessions.forEach((s) => {
+        if (s.userId === session.userId) s.guestApproved = true;
+      });
+    }
+    if (action === 'reject_guest_invite') {
+      stream.guestInvites = stream.guestInvites.filter((inv) => inv.userId !== session.userId);
+    }
     if (action === 'accept_guest') {
       const targetId = String(req.body?.targetUserId || '');
+      if (
+        !stream.approvedGuests.some((g) => g.userId === targetId) &&
+        stream.approvedGuests.length >= MAX_LIVE_GUESTS
+      ) {
+        res.status(400).json({ error: `Stage is full (maximum ${MAX_LIVE_GUESTS} guests)` });
+        return;
+      }
       const targetProf = serverProfiles.get(targetId) || sandboxProfiles.get(targetId);
       const targetName = targetProf?.name || String(req.body?.targetUsername || 'Guest');
       stream.guestRequests = stream.guestRequests.filter((r) => r.userId !== targetId);
+      stream.guestInvites = stream.guestInvites.filter((inv) => inv.userId !== targetId);
       if (!stream.approvedGuests.some((g) => g.userId === targetId)) {
         stream.approvedGuests.push({
           userId: targetId,
@@ -2663,6 +3018,7 @@ export function createApp(options: CreateAppOptions = {}) {
           avatar: targetProf?.avatar || DEFAULT_SVG_AVATAR,
           muted: false,
           camOn: true,
+          facing: 'user',
         });
       }
       sessions.forEach((s) => {
@@ -2672,15 +3028,24 @@ export function createApp(options: CreateAppOptions = {}) {
     if (action === 'reject_guest') {
       const targetId = String(req.body?.targetUserId || '');
       stream.guestRequests = stream.guestRequests.filter((r) => r.userId !== targetId);
+      stream.guestInvites = stream.guestInvites.filter((inv) => inv.userId !== targetId);
     }
     if (action === 'remove_guest' || action === 'leave_guest') {
       const targetId = action === 'leave_guest' ? session.userId : String(req.body?.targetUserId || '');
       stream.approvedGuests = stream.approvedGuests.filter((g) => g.userId !== targetId);
+      stream.guestInvites = stream.guestInvites.filter((inv) => inv.userId !== targetId);
       sessions.forEach((s) => {
         if (s.userId === targetId) s.guestApproved = false;
       });
     }
-    if (action === 'guest_camera' || action === 'guest_mic') {
+    if (action === 'host_mute_guest') {
+      const targetId = String(req.body?.targetUserId || '');
+      const g = stream.approvedGuests.find((item) => item.userId === targetId);
+      if (g) {
+        g.muted = typeof req.body?.muted === 'boolean' ? req.body.muted : !g.muted;
+      }
+    }
+    if (action === 'guest_camera' || action === 'guest_mic' || action === 'guest_flip_camera') {
       const g = stream.approvedGuests.find((item) => item.userId === session.userId);
       if (g) {
         if (action === 'guest_camera') {
@@ -2688,6 +3053,15 @@ export function createApp(options: CreateAppOptions = {}) {
         }
         if (action === 'guest_mic') {
           g.muted = typeof req.body?.enabled === 'boolean' ? !req.body.enabled : !g.muted;
+        }
+        if (action === 'guest_flip_camera') {
+          const requested = req.body?.facing;
+          g.facing =
+            requested === 'user' || requested === 'environment'
+              ? requested
+              : g.facing === 'user'
+              ? 'environment'
+              : 'user';
         }
       }
     }
@@ -2700,6 +3074,11 @@ export function createApp(options: CreateAppOptions = {}) {
       if (!stream.blockedUsers.includes(tid)) stream.blockedUsers.push(tid);
       stream.viewerIds = stream.viewerIds.filter((id) => id !== tid);
       stream.approvedGuests = stream.approvedGuests.filter((g) => g.userId !== tid);
+      stream.guestInvites = stream.guestInvites.filter((inv) => inv.userId !== tid);
+      stream.guestRequests = stream.guestRequests.filter((r) => r.userId !== tid);
+      sessions.forEach((s) => {
+        if (s.userId === tid) s.guestApproved = false;
+      });
       stream.viewers = Math.max(1, stream.viewerIds.length);
     }
 
@@ -4664,8 +5043,13 @@ export function createApp(options: CreateAppOptions = {}) {
     }
     stream.isLive = false;
     endedStreamIds.add(stream.id);
+    const guestIds = new Set(stream.approvedGuests.map((g) => g.userId));
     stream.approvedGuests = [];
     stream.guestRequests = [];
+    stream.guestInvites = [];
+    sessions.forEach((s) => {
+      if (guestIds.has(s.userId)) s.guestApproved = false;
+    });
     recordAdminAudit({
       actorUid: session.userId,
       actorEmail: session.email || OWNER_ADMIN_EMAIL,
@@ -4982,9 +5366,859 @@ export function createApp(options: CreateAppOptions = {}) {
     });
   });
 
+  // ==========================================
+  // CP PROGRAM MODULE (STRICTLY SEPARATE FROM GENC)
+  // ==========================================
+  const VALID_PROGRAM_STATUSES = new Set<ProgramStatus>([
+    'pending',
+    'active',
+    'disabled',
+    'suspended',
+    'rejected',
+  ]);
+
+  const recordCpAudit = (entry: Omit<ServerCpAuditEntry, 'id' | 'timestamp'>) => {
+    cpAuditLogs.unshift({
+      ...entry,
+      id: `cpa-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      timestamp: new Date().toISOString(),
+    });
+    if (cpAuditLogs.length > 500) cpAuditLogs.length = 500;
+  };
+
+  const recordGenCAudit = (entry: Omit<ServerGenCAuditEntry, 'id' | 'timestamp'>) => {
+    gencAuditLogs.unshift({
+      ...entry,
+      id: `gca-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      timestamp: new Date().toISOString(),
+    });
+    if (gencAuditLogs.length > 500) gencAuditLogs.length = 500;
+  };
+
+  const sanitizeAgencyPublic = (a: ServerGenCAgencyRecord) => ({
+    id: a.id,
+    agencyCode: a.agencyCode,
+    name: a.name,
+    logoUrl: a.logoUrl,
+    ownerUid: a.ownerUid,
+    ownerName: a.ownerName,
+    region: a.region,
+    status: a.status,
+    memberCount: a.memberCount,
+    hostsCount: a.hostsCount,
+    activeRoomsCount: a.activeRoomsCount,
+    performanceScore: a.performanceScore,
+    monthlyPoints: a.monthlyPoints,
+    assignedGenCId: a.assignedGenCId,
+    assignedCpId: a.assignedCpId,
+    createdAt: a.createdAt,
+    updatedAt: a.updatedAt,
+  });
+
+  const requireCpOrAdmin = (req: AuthedRequest, res: Response, next: NextFunction) => {
+    const session = req.vmSession;
+    if (!session) {
+      res.status(401).json({ error: 'Authentication required' });
+      return;
+    }
+    if (isVerifiedOwnerSession(session)) {
+      next();
+      return;
+    }
+    const cp = findCpProfileByUser(session.userId);
+    if (!cp || cp.status !== 'active') {
+      recordCpAudit({
+        actorUid: session.userId,
+        actorEmail: session.email,
+        action: 'cp:unauthorized_access',
+        allowed: false,
+        details: `Blocked ${req.method} ${req.path} (status=${cp?.status || 'none'})`,
+      });
+      res.status(403).json({ error: 'Forbidden: Active CP access required' });
+      return;
+    }
+    next();
+  };
+
+  const requireGenCOrAdmin = (req: AuthedRequest, res: Response, next: NextFunction) => {
+    const session = req.vmSession;
+    if (!session) {
+      res.status(401).json({ error: 'Authentication required' });
+      return;
+    }
+    if (isVerifiedOwnerSession(session)) {
+      next();
+      return;
+    }
+    const genc = findGenCProfileByUser(session.userId);
+    if (!genc || genc.status !== 'active') {
+      recordGenCAudit({
+        actorUid: session.userId,
+        actorEmail: session.email,
+        action: 'genc:unauthorized_access',
+        allowed: false,
+        details: `Blocked ${req.method} ${req.path} (status=${genc?.status || 'none'})`,
+      });
+      res.status(403).json({ error: 'Forbidden: Active GenC access required' });
+      return;
+    }
+    next();
+  };
+
+  app.post('/api/cp/apply', requireSession, (req: AuthedRequest, res: Response) => {
+    const session = req.vmSession!;
+    const existing = findCpProfileByUser(session.userId);
+    if (existing) {
+      res.status(409).json({ error: 'A CP profile already exists for this account.' });
+      return;
+    }
+    if (cpApplications.some((a) => a.userId === session.userId && a.status === 'pending')) {
+      res.status(409).json({ error: 'You already have a pending CP application.' });
+      return;
+    }
+    const now = new Date().toISOString();
+    const appRecord: ServerCpApplication = {
+      id: `cpapp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      userId: session.userId,
+      name: String(req.body?.name || session.username || 'User').trim().slice(0, 80),
+      email: String(req.body?.email || session.email || '').trim().slice(0, 120),
+      representativeName: String(req.body?.representativeName || '').trim().slice(0, 80) || undefined,
+      representativeContact: String(req.body?.representativeContact || '').trim().slice(0, 120) || undefined,
+      note: String(req.body?.note || '').trim().slice(0, 500),
+      status: 'pending',
+      createdAt: now,
+    };
+    cpApplications.unshift(appRecord);
+    recordCpAudit({
+      actorUid: session.userId,
+      actorEmail: session.email,
+      action: 'cp:apply',
+      targetId: appRecord.id,
+      allowed: true,
+      details: `CP application submitted by ${appRecord.name}`,
+    });
+    schedulePersist(true);
+    res.status(201).json({ ok: true, application: appRecord });
+  });
+
+  app.get('/api/cp/me', requireSession, (req: AuthedRequest, res: Response) => {
+    const session = req.vmSession!;
+    const profile = findCpProfileByUser(session.userId);
+    const application = cpApplications.find((a) => a.userId === session.userId) || null;
+    res.json({ profile, application });
+  });
+
+  app.get('/api/cp/dashboard', requireSession, requireCpOrAdmin, (req: AuthedRequest, res: Response) => {
+    const session = req.vmSession!;
+    const isAdmin = isVerifiedOwnerSession(session);
+    const ownProfile = findCpProfileByUser(session.userId);
+
+    const visibleProfiles = isAdmin
+      ? Array.from(cpProfiles.values())
+      : ownProfile
+      ? [ownProfile]
+      : [];
+    const visibleApps = isAdmin ? cpApplications.slice(0, 200) : [];
+    const visibleCommissions = isAdmin
+      ? cpCommissionRecords.slice(0, 300)
+      : cpCommissionRecords.filter((c) => c.cpId === ownProfile?.id);
+    const assignedAgencyIds = new Set(
+      isAdmin
+        ? Array.from(gencAgencies.values())
+            .filter((a) => Boolean(a.assignedCpId))
+            .map((a) => a.id)
+        : ownProfile?.assignedAgencyIds || []
+    );
+    const assignedAgencies = Array.from(gencAgencies.values())
+      .filter((a) => assignedAgencyIds.has(a.id) || (ownProfile && a.assignedCpId === ownProfile.id))
+      .map(sanitizeAgencyPublic);
+
+    const totalRecordedAmount = visibleCommissions.reduce((sum, c) => sum + Number(c.amount || 0), 0);
+    const managedUsersCount = visibleProfiles.reduce((sum, p) => sum + p.managedUserIds.length, 0);
+
+    res.json({
+      scope: isAdmin ? 'all' : 'own',
+      profile: ownProfile,
+      profiles: visibleProfiles,
+      applications: visibleApps,
+      commissions: visibleCommissions,
+      assignedAgencies,
+      metrics: {
+        totalProfiles: visibleProfiles.length,
+        activeProfiles: visibleProfiles.filter((p) => p.status === 'active').length,
+        pendingApplications: visibleApps.filter((a) => a.status === 'pending').length,
+        assignedAgenciesCount: assignedAgencies.length,
+        managedUsersCount,
+        totalRecordedAmount,
+      },
+      auditLogs: isAdmin
+        ? cpAuditLogs.slice(0, 200)
+        : cpAuditLogs.filter((l) => l.actorUid === session.userId || l.targetId === ownProfile?.id).slice(0, 80),
+    });
+  });
+
+  app.get('/api/admin/cp/applications', requireSession, requireSuperAdmin, (_req: AuthedRequest, res: Response) => {
+    res.json({ applications: cpApplications.slice(0, 200) });
+  });
+
+  app.post('/api/admin/cp/applications/:id/review', requireSession, requireSuperAdmin, (req: AuthedRequest, res: Response) => {
+    const session = req.vmSession!;
+    const id = String(req.params.id);
+    const appRec = cpApplications.find((a) => a.id === id);
+    if (!appRec) {
+      res.status(404).json({ error: 'CP application not found' });
+      return;
+    }
+    const decision = req.body?.decision === 'approve' ? 'approved' : req.body?.decision === 'reject' ? 'rejected' : null;
+    if (!decision) {
+      res.status(400).json({ error: 'decision must be "approve" or "reject"' });
+      return;
+    }
+    const now = new Date().toISOString();
+    appRec.status = decision;
+    appRec.reviewNote = String(req.body?.reviewNote || '').trim().slice(0, 300);
+    appRec.reviewedBy = session.email || OWNER_ADMIN_EMAIL;
+    appRec.reviewedAt = now;
+
+    let profile: ServerCpProfile | null = findCpProfileByUser(appRec.userId);
+    if (decision === 'approved' && !profile) {
+      const code = `CP-${Math.random().toString(36).slice(2, 7).toUpperCase()}`;
+      profile = {
+        id: `cp-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        userId: appRec.userId,
+        name: appRec.name,
+        email: appRec.email,
+        code,
+        status: 'active',
+        assignedAgencyIds: [],
+        managedUserIds: [],
+        representativeName: appRec.representativeName,
+        representativeContact: appRec.representativeContact,
+        notes: appRec.reviewNote || appRec.note,
+        totalRecordedAmount: 0,
+        createdAt: now,
+        updatedAt: now,
+      };
+      cpProfiles.set(profile.id, profile);
+    }
+
+    recordCpAudit({
+      actorUid: session.userId,
+      actorEmail: session.email || OWNER_ADMIN_EMAIL,
+      action: `admin:cp_application_${decision}`,
+      targetId: id,
+      allowed: true,
+      details: `${decision} CP application for ${appRec.name}`,
+    });
+    recordAdminAudit({
+      actorUid: session.userId,
+      actorEmail: session.email || OWNER_ADMIN_EMAIL,
+      action: `admin:cp_application_${decision}`,
+      targetId: id,
+      allowed: true,
+      details: `${decision} CP application for ${appRec.name}`,
+    });
+    schedulePersist(true);
+    res.json({ ok: true, application: appRec, profile });
+  });
+
+  app.get('/api/admin/cp/profiles', requireSession, requireSuperAdmin, (_req: AuthedRequest, res: Response) => {
+    res.json({ profiles: Array.from(cpProfiles.values()) });
+  });
+
+  app.post('/api/admin/cp/profiles', requireSession, requireSuperAdmin, (req: AuthedRequest, res: Response) => {
+    const session = req.vmSession!;
+    const userId = String(req.body?.userId || '').trim();
+    const name = String(req.body?.name || '').trim().slice(0, 80);
+    if (!userId || !name) {
+      res.status(400).json({ error: 'userId and name are required' });
+      return;
+    }
+    if (findCpProfileByUser(userId)) {
+      res.status(409).json({ error: 'User already has a CP profile' });
+      return;
+    }
+    const now = new Date().toISOString();
+    const id = `cp-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+    const profile: ServerCpProfile = {
+      id,
+      userId,
+      name,
+      email: String(req.body?.email || '').trim().slice(0, 120),
+      code: String(req.body?.code || `CP-${Math.random().toString(36).slice(2, 7).toUpperCase()}`).trim().slice(0, 24),
+      status: VALID_PROGRAM_STATUSES.has(req.body?.status) ? req.body.status : 'active',
+      assignedAgencyIds: Array.isArray(req.body?.assignedAgencyIds)
+        ? req.body.assignedAgencyIds.map(String).slice(0, 100)
+        : [],
+      managedUserIds: Array.isArray(req.body?.managedUserIds)
+        ? req.body.managedUserIds.map(String).slice(0, 500)
+        : [],
+      representativeName: String(req.body?.representativeName || '').trim().slice(0, 80) || undefined,
+      representativeContact: String(req.body?.representativeContact || '').trim().slice(0, 120) || undefined,
+      notes: String(req.body?.notes || '').trim().slice(0, 500) || undefined,
+      totalRecordedAmount: 0,
+      createdAt: now,
+      updatedAt: now,
+    };
+    cpProfiles.set(id, profile);
+    recordCpAudit({
+      actorUid: session.userId,
+      actorEmail: session.email || OWNER_ADMIN_EMAIL,
+      action: 'admin:cp_create',
+      targetId: id,
+      allowed: true,
+      details: `Created CP profile ${profile.name} (${profile.code})`,
+    });
+    schedulePersist(true);
+    res.status(201).json({ ok: true, profile });
+  });
+
+  app.put('/api/admin/cp/profiles/:id', requireSession, requireSuperAdmin, (req: AuthedRequest, res: Response) => {
+    const session = req.vmSession!;
+    const id = String(req.params.id);
+    const profile = cpProfiles.get(id);
+    if (!profile) {
+      res.status(404).json({ error: 'CP profile not found' });
+      return;
+    }
+    if (typeof req.body?.name === 'string' && req.body.name.trim()) profile.name = req.body.name.trim().slice(0, 80);
+    if (typeof req.body?.email === 'string') profile.email = req.body.email.trim().slice(0, 120);
+    if (typeof req.body?.representativeName === 'string') profile.representativeName = req.body.representativeName.trim().slice(0, 80);
+    if (typeof req.body?.representativeContact === 'string') profile.representativeContact = req.body.representativeContact.trim().slice(0, 120);
+    if (typeof req.body?.notes === 'string') profile.notes = req.body.notes.trim().slice(0, 500);
+    if (Array.isArray(req.body?.assignedAgencyIds)) {
+      profile.assignedAgencyIds = req.body.assignedAgencyIds.map(String).slice(0, 100);
+    }
+    if (Array.isArray(req.body?.managedUserIds)) {
+      profile.managedUserIds = req.body.managedUserIds.map(String).slice(0, 500);
+    }
+    profile.updatedAt = new Date().toISOString();
+    recordCpAudit({
+      actorUid: session.userId,
+      actorEmail: session.email || OWNER_ADMIN_EMAIL,
+      action: 'admin:cp_update',
+      targetId: id,
+      allowed: true,
+      details: `Updated CP profile ${profile.name}`,
+    });
+    schedulePersist(true);
+    res.json({ ok: true, profile });
+  });
+
+  app.post('/api/admin/cp/profiles/:id/status', requireSession, requireSuperAdmin, (req: AuthedRequest, res: Response) => {
+    const session = req.vmSession!;
+    const id = String(req.params.id);
+    const profile = cpProfiles.get(id);
+    if (!profile) {
+      res.status(404).json({ error: 'CP profile not found' });
+      return;
+    }
+    const nextStatus = String(req.body?.status || '') as ProgramStatus;
+    if (!VALID_PROGRAM_STATUSES.has(nextStatus)) {
+      res.status(400).json({ error: 'Invalid status value' });
+      return;
+    }
+    profile.status = nextStatus;
+    profile.updatedAt = new Date().toISOString();
+    recordCpAudit({
+      actorUid: session.userId,
+      actorEmail: session.email || OWNER_ADMIN_EMAIL,
+      action: `admin:cp_status_${nextStatus}`,
+      targetId: id,
+      allowed: true,
+      details: String(req.body?.reason || `Set status to ${nextStatus}`).slice(0, 200),
+    });
+    schedulePersist(true);
+    res.json({ ok: true, profile });
+  });
+
+  app.get('/api/admin/cp/commissions', requireSession, requireSuperAdmin, (_req: AuthedRequest, res: Response) => {
+    res.json({ commissions: cpCommissionRecords.slice(0, 500) });
+  });
+
+  app.post('/api/admin/cp/commissions', requireSession, requireSuperAdmin, (req: AuthedRequest, res: Response) => {
+    const session = req.vmSession!;
+    const cpId = String(req.body?.cpId || '').trim();
+    const profile = cpProfiles.get(cpId);
+    if (!profile) {
+      res.status(404).json({ error: 'CP profile not found' });
+      return;
+    }
+    const amount = Number(req.body?.amount);
+    if (!Number.isFinite(amount) || amount < 0) {
+      res.status(400).json({ error: 'amount must be a non-negative number' });
+      return;
+    }
+    const rec: ServerCpCommissionRecord = {
+      id: `cpcom-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      cpId,
+      cpName: profile.name,
+      amount,
+      currency: req.body?.currency === 'USD' ? 'USD' : 'COINS',
+      status: req.body?.status === 'recorded' ? 'recorded' : 'pending_confirmation',
+      reference: String(req.body?.reference || '').trim().slice(0, 80) || undefined,
+      note: String(req.body?.note || 'Manual entry — commission rules pending owner confirmation').trim().slice(0, 300),
+      createdBy: session.email || OWNER_ADMIN_EMAIL,
+      createdAt: new Date().toISOString(),
+    };
+    cpCommissionRecords.unshift(rec);
+    profile.totalRecordedAmount = Number(profile.totalRecordedAmount || 0) + amount;
+    profile.updatedAt = rec.createdAt;
+    recordCpAudit({
+      actorUid: session.userId,
+      actorEmail: session.email || OWNER_ADMIN_EMAIL,
+      action: 'admin:cp_commission_record',
+      targetId: cpId,
+      allowed: true,
+      details: `Recorded ${amount} ${rec.currency} (${rec.status}) for ${profile.name}`,
+    });
+    schedulePersist(true);
+    res.status(201).json({ ok: true, commission: rec, profile });
+  });
+
+  app.get('/api/admin/cp/audit', requireSession, requireSuperAdmin, (_req: AuthedRequest, res: Response) => {
+    res.json({ entries: cpAuditLogs.slice(0, 300) });
+  });
+
+  // ==========================================
+  // GENC PROGRAM & AGENCY LISTING MODULE (STRICTLY SEPARATE FROM CP)
+  // ==========================================
+  app.post('/api/genc/apply', requireSession, (req: AuthedRequest, res: Response) => {
+    const session = req.vmSession!;
+    const existing = findGenCProfileByUser(session.userId);
+    if (existing) {
+      res.status(409).json({ error: 'A GenC profile already exists for this account.' });
+      return;
+    }
+    if (gencApplications.some((a) => a.userId === session.userId && a.status === 'pending')) {
+      res.status(409).json({ error: 'You already have a pending GenC application.' });
+      return;
+    }
+    const appRecord: ServerGenCApplication = {
+      id: `gcapp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      userId: session.userId,
+      name: String(req.body?.name || session.username || 'User').trim().slice(0, 80),
+      email: String(req.body?.email || session.email || '').trim().slice(0, 120),
+      region: String(req.body?.region || 'Global').trim().slice(0, 60),
+      note: String(req.body?.note || '').trim().slice(0, 500),
+      status: 'pending',
+      createdAt: new Date().toISOString(),
+    };
+    gencApplications.unshift(appRecord);
+    recordGenCAudit({
+      actorUid: session.userId,
+      actorEmail: session.email,
+      action: 'genc:apply',
+      targetId: appRecord.id,
+      allowed: true,
+      details: `GenC application submitted by ${appRecord.name}`,
+    });
+    schedulePersist(true);
+    res.status(201).json({ ok: true, application: appRecord });
+  });
+
+  app.get('/api/genc/me', requireSession, (req: AuthedRequest, res: Response) => {
+    const session = req.vmSession!;
+    const profile = findGenCProfileByUser(session.userId);
+    const application = gencApplications.find((a) => a.userId === session.userId) || null;
+    res.json({ profile, application });
+  });
+
+  app.get('/api/genc/agencies', (req: Request, res: Response) => {
+    const q = String(req.query.q || '').trim().toLowerCase();
+    const region = String(req.query.region || 'all').trim().toLowerCase();
+    const statusFilter = String(req.query.status || 'active').trim().toLowerCase();
+
+    // Optional bearer resolution to decide whether private representative fields are visible
+    const authHeader = String(req.headers.authorization || '');
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const session = token ? sessions.get(token) : undefined;
+    const isAdmin = isVerifiedOwnerSession(session);
+    const gencProfile = session ? findGenCProfileByUser(session.userId) : null;
+    const isActiveGenC = Boolean(gencProfile && gencProfile.status === 'active');
+
+    let list = Array.from(gencAgencies.values());
+    if (!isAdmin && !isActiveGenC) {
+      list = list.filter((a) => a.status === 'active');
+    } else if (statusFilter !== 'all') {
+      list = list.filter((a) => a.status === statusFilter);
+    }
+    if (region !== 'all' && region) {
+      list = list.filter((a) => a.region.toLowerCase() === region);
+    }
+    if (q) {
+      list = list.filter(
+        (a) =>
+          a.name.toLowerCase().includes(q) ||
+          a.agencyCode.toLowerCase().includes(q) ||
+          a.ownerName.toLowerCase().includes(q) ||
+          a.region.toLowerCase().includes(q)
+      );
+    }
+
+    const mapped = list
+      .sort((a, b) => b.performanceScore - a.performanceScore || b.monthlyPoints - a.monthlyPoints)
+      .map((a) => {
+        const canSeePrivate =
+          isAdmin ||
+          (session && a.ownerUid === session.userId) ||
+          (isActiveGenC && gencProfile && (a.assignedGenCId === gencProfile.id || gencProfile.assignedAgencyIds.includes(a.id)));
+        return canSeePrivate ? a : sanitizeAgencyPublic(a);
+      });
+
+    res.json({ agencies: mapped, total: mapped.length });
+  });
+
+  app.get('/api/genc/dashboard', requireSession, requireGenCOrAdmin, (req: AuthedRequest, res: Response) => {
+    const session = req.vmSession!;
+    const isAdmin = isVerifiedOwnerSession(session);
+    const ownProfile = findGenCProfileByUser(session.userId);
+    const visibleProfiles = isAdmin ? Array.from(gencProfiles.values()) : ownProfile ? [ownProfile] : [];
+    const visibleApps = isAdmin ? gencApplications.slice(0, 200) : [];
+    const visibleAgencies = Array.from(gencAgencies.values()).filter(
+      (a) =>
+        isAdmin ||
+        (ownProfile &&
+          (a.assignedGenCId === ownProfile.id || ownProfile.assignedAgencyIds.includes(a.id)))
+    );
+
+    res.json({
+      scope: isAdmin ? 'all' : 'own',
+      profile: ownProfile,
+      profiles: visibleProfiles,
+      applications: visibleApps,
+      agencies: visibleAgencies,
+      metrics: {
+        totalProfiles: visibleProfiles.length,
+        activeProfiles: visibleProfiles.filter((p) => p.status === 'active').length,
+        pendingApplications: visibleApps.filter((a) => a.status === 'pending').length,
+        totalAgencies: visibleAgencies.length,
+        activeAgencies: visibleAgencies.filter((a) => a.status === 'active').length,
+        totalHosts: visibleAgencies.reduce((sum, a) => sum + Number(a.hostsCount || 0), 0),
+        totalMembers: visibleAgencies.reduce((sum, a) => sum + Number(a.memberCount || 0), 0),
+        totalActiveRooms: visibleAgencies.reduce((sum, a) => sum + Number(a.activeRoomsCount || 0), 0),
+      },
+      auditLogs: isAdmin
+        ? gencAuditLogs.slice(0, 200)
+        : gencAuditLogs.filter((l) => l.actorUid === session.userId || l.targetId === ownProfile?.id).slice(0, 80),
+    });
+  });
+
+  app.post('/api/genc/agencies', requireSession, requireGenCOrAdmin, (req: AuthedRequest, res: Response) => {
+    const session = req.vmSession!;
+    const isAdmin = isVerifiedOwnerSession(session);
+    const gencProfile = findGenCProfileByUser(session.userId);
+    const name = String(req.body?.name || '').trim().slice(0, 80);
+    if (!name) {
+      res.status(400).json({ error: 'Agency name is required' });
+      return;
+    }
+    const now = new Date().toISOString();
+    const id = `ag-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const agency: ServerGenCAgencyRecord = {
+      id,
+      agencyCode: String(req.body?.agencyCode || `AG-${Math.random().toString(36).slice(2, 7).toUpperCase()}`).trim().slice(0, 24),
+      name,
+      logoUrl: String(req.body?.logoUrl || '').trim().slice(0, 500) || undefined,
+      ownerUid: String(req.body?.ownerUid || session.userId).trim().slice(0, 80),
+      ownerName: String(req.body?.ownerName || session.username || 'Owner').trim().slice(0, 80),
+      representativeName: String(req.body?.representativeName || '').trim().slice(0, 80) || undefined,
+      representativeContact: String(req.body?.representativeContact || '').trim().slice(0, 120) || undefined,
+      region: String(req.body?.region || 'Global').trim().slice(0, 60),
+      status: isAdmin && VALID_PROGRAM_STATUSES.has(req.body?.status) ? req.body.status : 'active',
+      memberCount: Math.max(0, Math.floor(Number(req.body?.memberCount || 0))),
+      hostsCount: Math.max(0, Math.floor(Number(req.body?.hostsCount || 0))),
+      activeRoomsCount: Math.max(0, Math.floor(Number(req.body?.activeRoomsCount || 0))),
+      performanceScore: Math.max(0, Number(req.body?.performanceScore || 0)),
+      monthlyPoints: Math.max(0, Number(req.body?.monthlyPoints || 0)),
+      assignedGenCId: isAdmin
+        ? String(req.body?.assignedGenCId || gencProfile?.id || '').trim() || undefined
+        : gencProfile?.id,
+      assignedCpId: isAdmin ? String(req.body?.assignedCpId || '').trim() || undefined : undefined,
+      notes: String(req.body?.notes || '').trim().slice(0, 500) || undefined,
+      createdAt: now,
+      updatedAt: now,
+    };
+    gencAgencies.set(id, agency);
+    if (agency.assignedGenCId) {
+      const assigned = gencProfiles.get(agency.assignedGenCId);
+      if (assigned && !assigned.assignedAgencyIds.includes(id)) {
+        assigned.assignedAgencyIds.push(id);
+        assigned.updatedAt = now;
+      }
+    }
+    recordGenCAudit({
+      actorUid: session.userId,
+      actorEmail: session.email,
+      action: 'genc:agency_create',
+      targetId: id,
+      allowed: true,
+      details: `Created agency ${agency.name} (${agency.agencyCode})`,
+    });
+    schedulePersist(true);
+    res.status(201).json({ ok: true, agency });
+  });
+
+  app.put('/api/genc/agencies/:id', requireSession, requireGenCOrAdmin, (req: AuthedRequest, res: Response) => {
+    const session = req.vmSession!;
+    const isAdmin = isVerifiedOwnerSession(session);
+    const gencProfile = findGenCProfileByUser(session.userId);
+    const id = String(req.params.id);
+    const agency = gencAgencies.get(id);
+    if (!agency) {
+      res.status(404).json({ error: 'Agency not found' });
+      return;
+    }
+    const ownsAccess =
+      isAdmin ||
+      (gencProfile &&
+        (agency.assignedGenCId === gencProfile.id || gencProfile.assignedAgencyIds.includes(id)));
+    if (!ownsAccess) {
+      res.status(403).json({ error: 'Forbidden: You can only manage agencies assigned to your GenC account' });
+      return;
+    }
+    if (typeof req.body?.name === 'string' && req.body.name.trim()) agency.name = req.body.name.trim().slice(0, 80);
+    if (typeof req.body?.logoUrl === 'string') agency.logoUrl = req.body.logoUrl.trim().slice(0, 500) || undefined;
+    if (typeof req.body?.region === 'string' && req.body.region.trim()) agency.region = req.body.region.trim().slice(0, 60);
+    if (typeof req.body?.representativeName === 'string') agency.representativeName = req.body.representativeName.trim().slice(0, 80);
+    if (typeof req.body?.representativeContact === 'string') agency.representativeContact = req.body.representativeContact.trim().slice(0, 120);
+    if (typeof req.body?.memberCount === 'number' && Number.isFinite(req.body.memberCount)) agency.memberCount = Math.max(0, Math.floor(req.body.memberCount));
+    if (typeof req.body?.hostsCount === 'number' && Number.isFinite(req.body.hostsCount)) agency.hostsCount = Math.max(0, Math.floor(req.body.hostsCount));
+    if (typeof req.body?.activeRoomsCount === 'number' && Number.isFinite(req.body.activeRoomsCount)) agency.activeRoomsCount = Math.max(0, Math.floor(req.body.activeRoomsCount));
+    if (typeof req.body?.performanceScore === 'number' && Number.isFinite(req.body.performanceScore)) agency.performanceScore = Math.max(0, req.body.performanceScore);
+    if (typeof req.body?.monthlyPoints === 'number' && Number.isFinite(req.body.monthlyPoints)) agency.monthlyPoints = Math.max(0, req.body.monthlyPoints);
+    if (typeof req.body?.notes === 'string') agency.notes = req.body.notes.trim().slice(0, 500);
+    if (isAdmin && typeof req.body?.assignedGenCId === 'string') {
+      agency.assignedGenCId = req.body.assignedGenCId.trim() || undefined;
+    }
+    if (isAdmin && typeof req.body?.assignedCpId === 'string') {
+      agency.assignedCpId = req.body.assignedCpId.trim() || undefined;
+    }
+    agency.updatedAt = new Date().toISOString();
+    recordGenCAudit({
+      actorUid: session.userId,
+      actorEmail: session.email,
+      action: 'genc:agency_update',
+      targetId: id,
+      allowed: true,
+      details: `Updated agency ${agency.name}`,
+    });
+    schedulePersist(true);
+    res.json({ ok: true, agency });
+  });
+
+  app.post('/api/genc/agencies/:id/status', requireSession, requireGenCOrAdmin, (req: AuthedRequest, res: Response) => {
+    const session = req.vmSession!;
+    const isAdmin = isVerifiedOwnerSession(session);
+    const gencProfile = findGenCProfileByUser(session.userId);
+    const id = String(req.params.id);
+    const agency = gencAgencies.get(id);
+    if (!agency) {
+      res.status(404).json({ error: 'Agency not found' });
+      return;
+    }
+    const ownsAccess =
+      isAdmin ||
+      (gencProfile &&
+        (agency.assignedGenCId === gencProfile.id || gencProfile.assignedAgencyIds.includes(id)));
+    if (!ownsAccess) {
+      res.status(403).json({ error: 'Forbidden: Not authorized for this agency' });
+      return;
+    }
+    const nextStatus = String(req.body?.status || '') as ProgramStatus;
+    if (!VALID_PROGRAM_STATUSES.has(nextStatus)) {
+      res.status(400).json({ error: 'Invalid status value' });
+      return;
+    }
+    agency.status = nextStatus;
+    agency.updatedAt = new Date().toISOString();
+    recordGenCAudit({
+      actorUid: session.userId,
+      actorEmail: session.email,
+      action: `genc:agency_status_${nextStatus}`,
+      targetId: id,
+      allowed: true,
+      details: String(req.body?.reason || `Set agency status to ${nextStatus}`).slice(0, 200),
+    });
+    schedulePersist(true);
+    res.json({ ok: true, agency });
+  });
+
+  app.get('/api/admin/genc/applications', requireSession, requireSuperAdmin, (_req: AuthedRequest, res: Response) => {
+    res.json({ applications: gencApplications.slice(0, 200) });
+  });
+
+  app.post('/api/admin/genc/applications/:id/review', requireSession, requireSuperAdmin, (req: AuthedRequest, res: Response) => {
+    const session = req.vmSession!;
+    const id = String(req.params.id);
+    const appRec = gencApplications.find((a) => a.id === id);
+    if (!appRec) {
+      res.status(404).json({ error: 'GenC application not found' });
+      return;
+    }
+    const decision = req.body?.decision === 'approve' ? 'approved' : req.body?.decision === 'reject' ? 'rejected' : null;
+    if (!decision) {
+      res.status(400).json({ error: 'decision must be "approve" or "reject"' });
+      return;
+    }
+    const now = new Date().toISOString();
+    appRec.status = decision;
+    appRec.reviewNote = String(req.body?.reviewNote || '').trim().slice(0, 300);
+    appRec.reviewedBy = session.email || OWNER_ADMIN_EMAIL;
+    appRec.reviewedAt = now;
+
+    let profile: ServerGenCProfile | null = findGenCProfileByUser(appRec.userId);
+    if (decision === 'approved' && !profile) {
+      profile = {
+        id: `gc-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        userId: appRec.userId,
+        name: appRec.name,
+        email: appRec.email,
+        code: `GC-${Math.random().toString(36).slice(2, 7).toUpperCase()}`,
+        status: 'active',
+        assignedAgencyIds: [],
+        notes: appRec.reviewNote || appRec.note,
+        createdAt: now,
+        updatedAt: now,
+      };
+      gencProfiles.set(profile.id, profile);
+    }
+
+    recordGenCAudit({
+      actorUid: session.userId,
+      actorEmail: session.email || OWNER_ADMIN_EMAIL,
+      action: `admin:genc_application_${decision}`,
+      targetId: id,
+      allowed: true,
+      details: `${decision} GenC application for ${appRec.name}`,
+    });
+    recordAdminAudit({
+      actorUid: session.userId,
+      actorEmail: session.email || OWNER_ADMIN_EMAIL,
+      action: `admin:genc_application_${decision}`,
+      targetId: id,
+      allowed: true,
+      details: `${decision} GenC application for ${appRec.name}`,
+    });
+    schedulePersist(true);
+    res.json({ ok: true, application: appRec, profile });
+  });
+
+  app.get('/api/admin/genc/profiles', requireSession, requireSuperAdmin, (_req: AuthedRequest, res: Response) => {
+    res.json({ profiles: Array.from(gencProfiles.values()) });
+  });
+
+  app.post('/api/admin/genc/profiles', requireSession, requireSuperAdmin, (req: AuthedRequest, res: Response) => {
+    const session = req.vmSession!;
+    const userId = String(req.body?.userId || '').trim();
+    const name = String(req.body?.name || '').trim().slice(0, 80);
+    if (!userId || !name) {
+      res.status(400).json({ error: 'userId and name are required' });
+      return;
+    }
+    if (findGenCProfileByUser(userId)) {
+      res.status(409).json({ error: 'User already has a GenC profile' });
+      return;
+    }
+    const now = new Date().toISOString();
+    const id = `gc-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+    const profile: ServerGenCProfile = {
+      id,
+      userId,
+      name,
+      email: String(req.body?.email || '').trim().slice(0, 120),
+      code: String(req.body?.code || `GC-${Math.random().toString(36).slice(2, 7).toUpperCase()}`).trim().slice(0, 24),
+      status: VALID_PROGRAM_STATUSES.has(req.body?.status) ? req.body.status : 'active',
+      assignedAgencyIds: Array.isArray(req.body?.assignedAgencyIds)
+        ? req.body.assignedAgencyIds.map(String).slice(0, 100)
+        : [],
+      notes: String(req.body?.notes || '').trim().slice(0, 500) || undefined,
+      createdAt: now,
+      updatedAt: now,
+    };
+    gencProfiles.set(id, profile);
+    recordGenCAudit({
+      actorUid: session.userId,
+      actorEmail: session.email || OWNER_ADMIN_EMAIL,
+      action: 'admin:genc_create',
+      targetId: id,
+      allowed: true,
+      details: `Created GenC profile ${profile.name} (${profile.code})`,
+    });
+    schedulePersist(true);
+    res.status(201).json({ ok: true, profile });
+  });
+
+  app.put('/api/admin/genc/profiles/:id', requireSession, requireSuperAdmin, (req: AuthedRequest, res: Response) => {
+    const session = req.vmSession!;
+    const id = String(req.params.id);
+    const profile = gencProfiles.get(id);
+    if (!profile) {
+      res.status(404).json({ error: 'GenC profile not found' });
+      return;
+    }
+    if (typeof req.body?.name === 'string' && req.body.name.trim()) profile.name = req.body.name.trim().slice(0, 80);
+    if (typeof req.body?.email === 'string') profile.email = req.body.email.trim().slice(0, 120);
+    if (typeof req.body?.notes === 'string') profile.notes = req.body.notes.trim().slice(0, 500);
+    if (Array.isArray(req.body?.assignedAgencyIds)) {
+      profile.assignedAgencyIds = req.body.assignedAgencyIds.map(String).slice(0, 100);
+    }
+    profile.updatedAt = new Date().toISOString();
+    recordGenCAudit({
+      actorUid: session.userId,
+      actorEmail: session.email || OWNER_ADMIN_EMAIL,
+      action: 'admin:genc_update',
+      targetId: id,
+      allowed: true,
+      details: `Updated GenC profile ${profile.name}`,
+    });
+    schedulePersist(true);
+    res.json({ ok: true, profile });
+  });
+
+  app.post('/api/admin/genc/profiles/:id/status', requireSession, requireSuperAdmin, (req: AuthedRequest, res: Response) => {
+    const session = req.vmSession!;
+    const id = String(req.params.id);
+    const profile = gencProfiles.get(id);
+    if (!profile) {
+      res.status(404).json({ error: 'GenC profile not found' });
+      return;
+    }
+    const nextStatus = String(req.body?.status || '') as ProgramStatus;
+    if (!VALID_PROGRAM_STATUSES.has(nextStatus)) {
+      res.status(400).json({ error: 'Invalid status value' });
+      return;
+    }
+    profile.status = nextStatus;
+    profile.updatedAt = new Date().toISOString();
+    recordGenCAudit({
+      actorUid: session.userId,
+      actorEmail: session.email || OWNER_ADMIN_EMAIL,
+      action: `admin:genc_status_${nextStatus}`,
+      targetId: id,
+      allowed: true,
+      details: String(req.body?.reason || `Set status to ${nextStatus}`).slice(0, 200),
+    });
+    schedulePersist(true);
+    res.json({ ok: true, profile });
+  });
+
+  app.get('/api/admin/genc/audit', requireSession, requireSuperAdmin, (_req: AuthedRequest, res: Response) => {
+    res.json({ entries: gencAuditLogs.slice(0, 300) });
+  });
+
+  // Always return JSON 404 for unknown /api/* routes (never fall through to HTML SPA)
+  app.use('/api', (req: Request, res: Response) => {
+    res.status(404).json({
+      error: 'API route not found',
+      method: req.method,
+      path: req.originalUrl,
+    });
+  });
+
   // Flush durable state whenever wallet, inbox, videos, or games mutate
   app.use('/api', (req: Request, res: Response, next: NextFunction) => {
-    if (req.method === 'POST' || req.method === 'PUT' || req.method === 'DELETE') {
+    if (req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH' || req.method === 'DELETE') {
       res.on('finish', () => {
         if (res.statusCode < 400) {
           schedulePersist();
@@ -4995,6 +6229,7 @@ export function createApp(options: CreateAppOptions = {}) {
   });
 
   app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
+    console.error('[VidMate LIVE] Unhandled server error:', err?.message || err);
     res.status(500).json({
       error: process.env.NODE_ENV === 'production' ? 'Internal server error' : err.message,
     });

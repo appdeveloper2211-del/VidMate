@@ -21,6 +21,8 @@ import {
   Unlock,
   AlertTriangle,
   Activity,
+  Briefcase,
+  Building2,
 } from 'lucide-react';
 import {
   AccountStatus,
@@ -70,6 +72,8 @@ import { saveAppConfigToFirestore } from '../services/firebaseDataService';
 import { useTheme } from '../theme/ThemeContext';
 import { VIDMATE_THEMES } from '../theme/themes';
 import { GiftArtwork } from '../components/VidMateBrand';
+import { CpManagementPanel } from './CpManagementPanel';
+import { GenCManagementPanel } from './GenCManagementPanel';
 
 type AdminTab =
   | 'dashboard'
@@ -81,7 +85,9 @@ type AdminTab =
   | 'store'
   | 'notify'
   | 'reports'
-  | 'settings';
+  | 'settings'
+  | 'cp'
+  | 'genc';
 
 const GIFT_ART_OPTIONS: GiftArtId[] = ['rose', 'car', 'castle', 'wings', 'lion', 'heart', 'box'];
 
@@ -96,6 +102,8 @@ const ADMIN_TABS: Array<{ id: AdminTab; label: string; icon: React.ComponentType
   { id: 'notify', label: 'H. Notify', icon: Bell },
   { id: 'reports', label: 'I. Reports', icon: Flag },
   { id: 'settings', label: 'J. Themes/Logs', icon: SettingsIcon },
+  { id: 'cp', label: 'K. CP', icon: Briefcase },
+  { id: 'genc', label: 'L. GenC', icon: Building2 },
 ];
 
 const STATUS_BADGE_MAP: Record<AccountStatus, string> = {
@@ -1742,6 +1750,9 @@ export const AdminPanelScreen: React.FC<AdminPanelScreenProps> = ({
             </div>
           </div>
         )}
+
+        {activeTab === 'cp' && <CpManagementPanel mode="admin" />}
+        {activeTab === 'genc' && <GenCManagementPanel mode="admin" />}
       </div>
 
       {/* Edit User Modal */}

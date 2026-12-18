@@ -20,6 +20,7 @@ import {
   Volume2,
   VolumeX,
   Flag,
+  Heart,
 } from 'lucide-react';
 import { GiftItem, LiveStreamItem, ScreenId, UserProfile } from '../types';
 import { DEFAULT_AVATAR_SVG, STORE_GIFTS } from '../data/mockData';
@@ -297,20 +298,25 @@ export const LiveVideoScreen: React.FC<LiveVideoModuleProps> = ({
 
     const isOwner = stream.hostId === user.id || (Boolean(user.uid) && stream.hostId === user.uid);
     const targetRole: SystemRole = isOwner ? 'HOST' : 'VIEWER';
-    await createBackendSession({
-      userId: effectiveUserId,
-      username: user.name,
-      avatar: user.avatar,
-      role: targetRole,
-      coHostGrants: {
-        canManageMics: false,
-        canManageGuests: false,
-        canManageSeats: false,
-        canModerateChat: false,
-        canEditTitle: false,
-      },
-      guestApproved: isOwner,
-    }).catch(() => {});
+    try {
+      await createBackendSession({
+        userId: effectiveUserId,
+        username: user.name,
+        avatar: user.avatar,
+        role: targetRole,
+        coHostGrants: {
+          canManageMics: false,
+          canManageGuests: false,
+          canManageSeats: false,
+          canModerateChat: false,
+          canEditTitle: false,
+        },
+        guestApproved: isOwner,
+      });
+    } catch (err) {
+      showFeedToast(err instanceof Error ? err.message : 'Unable to connect session to server.');
+      return;
+    }
 
     const joinRes = await joinLiveStreamWithStatusApi(stream.backendStreamId, {
       hostId: stream.hostId,
@@ -637,6 +643,7 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
 
   const [following, setFollowing] = useState(false);
   const [viewerCount, setViewerCount] = useState(Math.max(1, stream.viewerCount || 1));
+  const [likesCount, setLikesCount] = useState(0);
   const [requestedToJoin, setRequestedToJoin] = useState(false);
 
   const [comments, setComments] = useState<
@@ -656,8 +663,11 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
   const [guestRequests, setGuestRequests] = useState<
     { userId: string; username: string; avatar?: string }[]
   >([]);
+  const [guestInvites, setGuestInvites] = useState<
+    { userId: string; username: string; avatar?: string; invitedBy: string; invitedAt: string }[]
+  >([]);
   const [activeGuests, setActiveGuests] = useState<
-    { userId: string; username: string; avatar?: string; muted: boolean; camOn: boolean }[]
+    { userId: string; username: string; avatar?: string; muted: boolean; camOn: boolean; facing?: 'user' | 'environment' }[]
   >([]);
   const [registeredUsers, setRegisteredUsers] = useState<ServerUserProfile[]>([]);
 
@@ -780,18 +790,33 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
         return;
       }
       setViewerCount(Math.max(1, found.viewers || 1));
+      setLikesCount(Math.max(0, Number(found.likes || 0)));
       setLiveTitle(found.title);
       if (found.hostName) setHostName(found.hostName);
       if (found.hostAvatar) setHostAvatar(found.hostAvatar);
       setComments(found.comments || []);
-      setGuestRequests(found.guestRequests || []);
-      setActiveGuests(found.approvedGuests || []);
+      const reqs = found.guestRequests || [];
+      const invites = found.guestInvites || [];
+      const approved = found.approvedGuests || [];
+      setGuestRequests(reqs);
+      setGuestInvites(invites);
+      setActiveGuests(approved);
+      setRequestedToJoin(reqs.some((r) => r.userId === effectiveUserId));
       setHostMicOn(found.hostMicOn !== false);
       if (!isHost) {
         setCameraOn(found.hostCamOn !== false);
         setCameraFront(found.cameraFacing !== 'environment');
       }
-      const amGuest = found.approvedGuests.some((g) => g.userId === effectiveUserId);
+      const myGuestRecord = approved.find((g) => g.userId === effectiveUserId);
+      const amGuest = Boolean(myGuestRecord);
+      if (myGuestRecord && !isHost) {
+        const shouldBeMicOn = !myGuestRecord.muted;
+        if (shouldBeMicOn !== guestMicOn && myGuestRecord.muted) {
+          setGuestMicOn(false);
+          void agoraService.setLiveMicEnabled(false);
+          notify('Host muted your microphone');
+        }
+      }
       if (amGuest && !guestApproved && !isHost) {
         void onRoleChange('GUEST', undefined, true);
       } else if (!amGuest && guestApproved && !isHost) {
@@ -881,8 +906,10 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
     if (res.stream) {
       setComments(res.stream.comments || []);
       setGuestRequests(res.stream.guestRequests || []);
+      setGuestInvites(res.stream.guestInvites || []);
       setActiveGuests(res.stream.approvedGuests || []);
       setViewerCount(Math.max(1, res.stream.viewers || 1));
+      setLikesCount(Math.max(0, Number(res.stream.likes || 0)));
     }
     return true;
   };
@@ -1376,7 +1403,49 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
         </div>
       </div>
 
-      {/* STRICT VIEWER BAR: Send Message + Gift + Request to Join Live ONLY */}
+      {/* PENDING GUEST INVITATION BANNER (Accept / Decline Consent Flow) */}
+      {!isHost &&
+        !isApprovedGuest &&
+        guestInvites.some((inv) => inv.userId === effectiveUserId) && (
+          <div className="relative z-30 mx-3 mb-2 p-2.5 rounded-2xl bg-black/85 border border-[#F5B82E]/80 shadow-xl flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-[11px] font-extrabold text-[#FFE07D] truncate">
+                Stage Invitation
+              </div>
+              <div className="text-[10px] text-zinc-200 truncate">
+                {guestInvites.find((inv) => inv.userId === effectiveUserId)?.invitedBy || hostName}{' '}
+                invited you to join as Guest
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={async () => {
+                  const ok = await runServerLiveAction('accept_guest_invite');
+                  if (ok) {
+                    await onRoleChange('GUEST', undefined, true);
+                    notify('You joined the live stage as Guest!');
+                  }
+                }}
+                className="px-2.5 py-1 rounded-full bg-emerald-600 text-[10px] font-bold text-white"
+              >
+                Accept
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  await runServerLiveAction('reject_guest_invite');
+                  notify('Invitation declined');
+                }}
+                className="px-2.5 py-1 rounded-full bg-zinc-700 text-[10px] font-bold text-white"
+              >
+                Decline
+              </button>
+            </div>
+          </div>
+        )}
+
+      {/* STRICT VIEWER BAR: Send Message + Like + Gift + Request/Cancel Join Live */}
       <form
         onSubmit={handleSendComment}
         className="relative z-20 px-3 pt-2 pb-2.5 flex items-center gap-1.5"
@@ -1407,6 +1476,19 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
 
         <button
           type="button"
+          aria-label="Like Live Stream"
+          onClick={async () => {
+            setLikesCount((prev) => prev + 1);
+            await dispatchLiveAction(stream.backendStreamId, 'like', { count: 1 });
+          }}
+          className="px-2.5 h-9 rounded-full bg-black/65 border border-pink-400/50 flex items-center gap-1 text-pink-300 shrink-0 text-[10px] font-bold font-mono-num"
+        >
+          <Heart className="w-3.5 h-3.5 fill-pink-500 text-pink-500" />
+          <span>{likesCount > 0 ? formatCompact(likesCount) : ''}</span>
+        </button>
+
+        <button
+          type="button"
           aria-label="Send Gifts"
           onClick={() => setActiveSheet('gifts')}
           className="w-9 h-9 rounded-full vm-gloss-red flex items-center justify-center text-white shrink-0"
@@ -1418,6 +1500,14 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
           <button
             type="button"
             onClick={async () => {
+              if (requestedToJoin) {
+                const ok = await runServerLiveAction('cancel_guest_request');
+                if (ok) {
+                  setRequestedToJoin(false);
+                  notify('Guest request cancelled');
+                }
+                return;
+              }
               const ok = await runServerLiveAction('request_guest');
               if (ok) {
                 setRequestedToJoin(true);
@@ -1428,7 +1518,7 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
               requestedToJoin ? 'vm-gloss-dark-btn text-[#FFE07D]' : 'vm-gloss-gold'
             }`}
           >
-            {requestedToJoin ? 'Requested' : '+ Join Live'}
+            {requestedToJoin ? 'Cancel Req' : '+ Join Live'}
           </button>
         )}
       </form>
@@ -1776,20 +1866,44 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
             {activeGuests.length > 0 && (
               <div className="space-y-1.5">
                 <div className="text-[11px] font-bold text-emerald-300">
-                  Active Guests ({activeGuests.length})
+                  Active Guests ({activeGuests.length}/6)
                 </div>
                 {activeGuests.map((ag) => (
-                  <div key={ag.userId} className="vm-card rounded-xl p-2 flex items-center justify-between">
-                    <span className="text-xs font-bold text-white">{ag.username}</span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void runServerLiveAction('remove_guest', { targetUserId: ag.userId })
-                      }
-                      className="px-2.5 py-1 rounded-full bg-red-900/80 text-[10px] font-bold text-red-100"
-                    >
-                      Remove
-                    </button>
+                  <div key={ag.userId} className="vm-card rounded-xl p-2 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <img
+                        src={ag.avatar || DEFAULT_AVATAR_SVG}
+                        alt={ag.username}
+                        referrerPolicy="no-referrer"
+                        className="w-6 h-6 rounded-full object-cover shrink-0"
+                      />
+                      <span className="text-xs font-bold text-white truncate">{ag.username}</span>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void runServerLiveAction('host_mute_guest', {
+                            targetUserId: ag.userId,
+                            muted: !ag.muted,
+                          })
+                        }
+                        className={`px-2 py-1 rounded-full text-[10px] font-bold ${
+                          ag.muted ? 'bg-amber-600 text-white' : 'bg-zinc-700 text-zinc-100'
+                        }`}
+                      >
+                        {ag.muted ? 'Unmute' : 'Mute'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void runServerLiveAction('remove_guest', { targetUserId: ag.userId })
+                        }
+                        className="px-2.5 py-1 rounded-full bg-red-900/80 text-[10px] font-bold text-red-100"
+                      >
+                        Remove
+                      </button>
+                    </div>
                   </div>
                 ))}
               </div>
@@ -1807,24 +1921,35 @@ const VideoLiveStage: React.FC<VideoLiveStageProps> = ({
                 registeredUsers
                   .filter((u) => u.id !== user.id)
                   .slice(0, 6)
-                  .map((u) => (
-                    <div key={u.id} className="vm-card rounded-xl p-2 flex items-center justify-between">
-                      <span className="text-xs font-bold text-white">{u.name}</span>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          const ok = await runServerLiveAction('accept_guest', {
-                            targetUserId: u.id,
-                            targetUsername: u.name,
-                          });
-                          if (ok) notify(`Invited ${u.name} to stage`);
-                        }}
-                        className="px-2.5 py-1 rounded-full vm-gloss-red text-[10px] font-bold text-white"
-                      >
-                        Invite
-                      </button>
-                    </div>
-                  ))
+                  .map((u) => {
+                    const alreadyGuest = activeGuests.some((g) => g.userId === u.id);
+                    const alreadyInvited = guestInvites.some((inv) => inv.userId === u.id);
+                    return (
+                      <div key={u.id} className="vm-card rounded-xl p-2 flex items-center justify-between">
+                        <span className="text-xs font-bold text-white truncate">{u.name}</span>
+                        <button
+                          type="button"
+                          disabled={alreadyGuest || alreadyInvited}
+                          onClick={async () => {
+                            const ok = await runServerLiveAction('invite_guest', {
+                              targetUserId: u.id,
+                              targetUsername: u.name,
+                            });
+                            if (ok) notify(`Invitation sent to ${u.name}`);
+                          }}
+                          className={`px-2.5 py-1 rounded-full text-[10px] font-bold text-white ${
+                            alreadyGuest
+                              ? 'bg-emerald-700/80'
+                              : alreadyInvited
+                              ? 'bg-zinc-700 text-[#FFE07D]'
+                              : 'vm-gloss-red'
+                          }`}
+                        >
+                          {alreadyGuest ? 'On Stage' : alreadyInvited ? 'Invited' : 'Invite'}
+                        </button>
+                      </div>
+                    );
+                  })
               )}
             </div>
           </div>
