@@ -3,6 +3,11 @@
   "packages": {
     "node": "24"
   },
+  "steps": {
+    "install": {
+      "commands": ["npm ci --no-audit --no-fund"]
+    }
+  },
   "deploy": {
     "startCommand": "npm start"
   }
