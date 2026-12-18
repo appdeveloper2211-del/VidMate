@@ -5,7 +5,13 @@
   },
   "steps": {
     "install": {
-      "commands": ["npm ci --no-audit --no-fund"]
+      "commands": [
+        { "path": "/app/node_modules/.bin" },
+        { "src": "package.json", "dest": "package.json" },
+        { "src": "package-lock.json", "dest": "package-lock.json" },
+        "npm ci --no-audit --no-fund",
+        "mkdir -p /app/node_modules/.cache"
+      ]
     }
   },
   "deploy": {
