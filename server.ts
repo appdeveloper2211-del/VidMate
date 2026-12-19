@@ -311,6 +311,7 @@ export interface ServerAdminWalletTx {
   balanceAfter: number;
   reason: string;
   idempotencyKey?: string;
+  adminUid?: string;
   adminEmail: string;
   createdAt: string;
 }
@@ -1155,6 +1156,13 @@ export function createApp(options: CreateAppOptions = {}) {
       if (Array.isArray(parsed.adminWalletTransactions)) {
         adminWalletTransactions.push(...parsed.adminWalletTransactions.slice(0, 500));
       }
+      if (Array.isArray(parsed.idempotencyEntries)) {
+        for (const [k, v] of parsed.idempotencyEntries) {
+          if (typeof k === 'string' && k && v && typeof v === 'object' && 'status' in v && 'body' in v) {
+            idempotencyStore.set(k, v as { status: number; body: Record<string, unknown> });
+          }
+        }
+      }
       if (Array.isArray(parsed.adminAuditLogs)) {
         adminAuditLogs.push(...parsed.adminAuditLogs.slice(0, 500));
       }
@@ -1223,6 +1231,7 @@ export function createApp(options: CreateAppOptions = {}) {
         reports: reportsStore.slice(0, 500),
         adminNotificationsHistory: adminNotificationsHistory.slice(0, 200),
         adminWalletTransactions: adminWalletTransactions.slice(0, 500),
+        idempotencyEntries: Array.from(idempotencyStore.entries()).slice(-500),
         adminAuditLogs: adminAuditLogs.slice(0, 500),
         cpProfiles: Array.from(cpProfiles.entries()),
         cpApplications: cpApplications.slice(0, 500),
@@ -2215,8 +2224,11 @@ export function createApp(options: CreateAppOptions = {}) {
         if (decoded.email) verifiedEmail = decoded.email;
         emailVerified = Boolean(decoded.emailVerified);
         authSource = 'firebase';
-      } catch {
-        // Ignore invalid token fallback
+      } catch (err) {
+        console.warn(
+          '[VidMate LIVE] Firebase ID token verification failed on /api/auth/session:',
+          err instanceof Error ? err.message : 'invalid token'
+        );
       }
     }
 
@@ -4379,6 +4391,7 @@ export function createApp(options: CreateAppOptions = {}) {
       type: txType,
       time: 'Just now',
     });
+    schedulePersist(true);
     res.json({ coins: wallet.coins, transactions: wallet.transactions });
   });
 
@@ -4404,6 +4417,7 @@ export function createApp(options: CreateAppOptions = {}) {
       type: 'gift',
       time: 'Just now',
     });
+    schedulePersist(true);
     res.json({ ok: true, coins: wallet.coins, transactions: wallet.transactions });
   });
 
@@ -4628,6 +4642,10 @@ export function createApp(options: CreateAppOptions = {}) {
   app.get('/api/admin/users', requireSession, requireSuperAdmin, (req: AuthedRequest, res: Response) => {
     const q = String(req.query.q || '').trim().toLowerCase();
     const statusFilter = String(req.query.status || 'all').toLowerCase();
+    const rawPage = Math.floor(Number(req.query.page || 1));
+    const rawLimit = Math.floor(Number(req.query.limit || 50));
+    const page = Number.isFinite(rawPage) && rawPage > 0 ? rawPage : 1;
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(200, rawLimit) : 50;
     const activeLiveHosts = new Set(Array.from(liveStreams.values()).filter((s) => s.isLive).map((s) => s.hostId));
     const activeRoomHosts = new Set(Array.from(roomsStore.values()).filter((r) => r.status === 'active').map((r) => r.hostId));
 
@@ -4642,6 +4660,7 @@ export function createApp(options: CreateAppOptions = {}) {
           coins: wallet.coins,
           isLive: activeLiveHosts.has(u.id),
           inActiveRoom: activeRoomHosts.has(u.id),
+          source: 'backend' as const,
         };
       })
       .filter((u) => {
@@ -4649,6 +4668,7 @@ export function createApp(options: CreateAppOptions = {}) {
         if (!q) return true;
         return (
           u.id.toLowerCase().includes(q) ||
+          (u.uid || '').toLowerCase().includes(q) ||
           u.name.toLowerCase().includes(q) ||
           u.handle.toLowerCase().includes(q) ||
           (u.email || '').toLowerCase().includes(q)
@@ -4656,7 +4676,19 @@ export function createApp(options: CreateAppOptions = {}) {
       })
       .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
 
-    res.json({ users: users.slice(0, 200), total: users.length });
+    const total = users.length;
+    const totalPages = Math.max(1, Math.ceil(total / limit));
+    const safePage = Math.min(page, totalPages);
+    const start = (safePage - 1) * limit;
+
+    res.json({
+      users: users.slice(start, start + limit),
+      total,
+      page: safePage,
+      limit,
+      totalPages,
+      source: 'backend',
+    });
   });
 
   app.get('/api/admin/users/:id', requireSession, requireSuperAdmin, (req: AuthedRequest, res: Response) => {
@@ -4778,8 +4810,21 @@ export function createApp(options: CreateAppOptions = {}) {
     const idempKey = String(req.headers['idempotency-key'] || req.body?.idempotencyKey || '').trim().slice(0, 128);
     if (idempKey && idempotencyStore.has(idempKey)) {
       const cached = idempotencyStore.get(idempKey)!;
-      res.status(cached.status).json(cached.body);
+      res.status(cached.status).json({ ...cached.body, duplicate: true });
       return;
+    }
+    if (idempKey) {
+      const existingTx = adminWalletTransactions.find((t) => t.idempotencyKey === idempKey);
+      if (existingTx) {
+        res.status(200).json({
+          ok: true,
+          duplicate: true,
+          userId: existingTx.userId,
+          coins: getOrCreateWallet(existingTx.userId).coins,
+          transaction: existingTx,
+        });
+        return;
+      }
     }
 
     const userId = String(req.body?.userId || '').trim();
@@ -4791,9 +4836,20 @@ export function createApp(options: CreateAppOptions = {}) {
       res.status(400).json({ error: 'Target userId is required.' });
       return;
     }
-    const prof = serverProfiles.get(userId);
+    let prof = serverProfiles.get(userId);
+    if (!prof && req.body?.createIfMissing === true && /^[a-zA-Z0-9_-]{4,128}$/.test(userId) && !sandboxProfiles.has(userId)) {
+      const fallbackName = String(req.body?.targetName || 'VidMate User').trim().slice(0, 50);
+      prof = getOrCreateProfile(userId, fallbackName);
+      if (typeof req.body?.targetEmail === 'string' && req.body.targetEmail.trim()) {
+        prof.email = req.body.targetEmail.trim().slice(0, 120);
+      }
+    }
     if (!prof) {
       res.status(404).json({ error: 'Target user account not found.' });
+      return;
+    }
+    if (prof.isTestSandbox) {
+      res.status(400).json({ error: 'Sandbox test accounts cannot receive production coin transfers.' });
       return;
     }
     if (!Number.isFinite(amount) || amount <= 0 || amount > 100_000_000) {
@@ -4837,6 +4893,7 @@ export function createApp(options: CreateAppOptions = {}) {
       balanceAfter: wallet.coins,
       reason,
       idempotencyKey: idempKey || undefined,
+      adminUid: session.userId,
       adminEmail: session.email || OWNER_ADMIN_EMAIL,
       createdAt: new Date().toISOString(),
     };
@@ -4849,7 +4906,7 @@ export function createApp(options: CreateAppOptions = {}) {
       action: `admin:wallet_${mode}`,
       targetId: userId,
       allowed: true,
-      details: `${mode === 'add' ? '+' : '-'}${amount} coins (${reason})`,
+      details: `${txId} | ${mode === 'add' ? '+' : '-'}${amount} coins (${reason})`,
     });
 
     const respBody = {
@@ -4870,8 +4927,20 @@ export function createApp(options: CreateAppOptions = {}) {
     res.json(respBody);
   });
 
-  app.get('/api/admin/wallet/transactions', requireSession, requireSuperAdmin, (_req: AuthedRequest, res: Response) => {
-    res.json({ transactions: adminWalletTransactions.slice(0, 150) });
+  app.get('/api/admin/wallet/transactions', requireSession, requireSuperAdmin, (req: AuthedRequest, res: Response) => {
+    const userIdFilter = String(req.query.userId || '').trim().toLowerCase();
+    const rawLimit = Math.floor(Number(req.query.limit || 150));
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(300, rawLimit) : 150;
+    const filtered = userIdFilter
+      ? adminWalletTransactions.filter(
+          (t) =>
+            t.userId.toLowerCase().includes(userIdFilter) ||
+            t.targetName.toLowerCase().includes(userIdFilter) ||
+            t.id.toLowerCase().includes(userIdFilter) ||
+            t.reason.toLowerCase().includes(userIdFilter)
+        )
+      : adminWalletTransactions;
+    res.json({ transactions: filtered.slice(0, limit), total: filtered.length });
   });
 
   // D. VIP & Levels Management

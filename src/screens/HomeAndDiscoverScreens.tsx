@@ -22,11 +22,20 @@ import {
   MicOff,
   RefreshCw,
   Flag,
+  Building2,
+  Globe,
+  Users,
+  Radio,
+  Award,
+  Loader2,
+  AlertTriangle,
 } from 'lucide-react';
-import { ScreenId, UserProfile, VideoPost } from '../types';
+import { GenCAgencyRecord, ScreenId, UserProfile, VideoPost } from '../types';
 import { DEFAULT_AVATAR_SVG } from '../data/mockData';
 import { VerifiedBadge, CrownIcon } from '../components/VidMateBrand';
 import {
+  applyForGenCApi,
+  fetchPublicAgenciesDirectoryApi,
   searchRegisteredUsersApi,
   ServerUserProfile,
   submitReportApi,
@@ -53,7 +62,7 @@ export const HomeFeedScreen: React.FC<HomeFeedProps> = ({
   onNavigate,
   onViewProfile,
 }) => {
-  const [activeTab, setActiveTab] = useState<'Following' | 'For You' | 'Trending'>('For You');
+  const [activeTab, setActiveTab] = useState<'Following' | 'For You' | 'Trending' | 'Agency'>('For You');
   const [currentIndex, setCurrentIndex] = useState(0);
   const [followedIds, setFollowedIds] = useState<Record<string, boolean>>({});
   const [showComments, setShowComments] = useState(false);
@@ -65,8 +74,92 @@ export const HomeFeedScreen: React.FC<HomeFeedProps> = ({
   const [reportVideoOpen, setReportVideoOpen] = useState(false);
   const [reportReason, setReportReason] = useState('');
 
+  // Public Approved Agency Directory state (strictly separate from CP)
+  const [agencies, setAgencies] = useState<GenCAgencyRecord[]>([]);
+  const [agenciesLoading, setAgenciesLoading] = useState(false);
+  const [agenciesError, setAgenciesError] = useState<string | null>(null);
+  const [agencySearch, setAgencySearch] = useState('');
+  const [agencyRegion, setAgencyRegion] = useState('all');
+  const [selectedAgency, setSelectedAgency] = useState<GenCAgencyRecord | null>(null);
+  const [applyAgencyOpen, setApplyAgencyOpen] = useState(false);
+  const [applyForm, setApplyForm] = useState({
+    name: user.name || '',
+    email: auth.currentUser?.email || '',
+    region: '',
+    note: '',
+  });
+  const [applySubmitting, setApplySubmitting] = useState(false);
+  const [applyFeedback, setApplyFeedback] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
+
+  const loadPublicAgencies = async (searchText = agencySearch, regionVal = agencyRegion) => {
+    setAgenciesLoading(true);
+    setAgenciesError(null);
+    const res = await fetchPublicAgenciesDirectoryApi({ q: searchText, region: regionVal });
+    setAgenciesLoading(false);
+    if (!res.ok) {
+      setAgencies([]);
+      setAgenciesError(res.error || 'Unable to load approved agencies.');
+      return;
+    }
+    setAgencies(res.agencies.filter((a) => a.status === 'active'));
+  };
+
+  useEffect(() => {
+    if (activeTab !== 'Agency') return;
+    const t = window.setTimeout(() => {
+      void loadPublicAgencies(agencySearch, agencyRegion);
+    }, 180);
+    return () => window.clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab, agencySearch, agencyRegion]);
+
+  useEffect(() => {
+    if (applyAgencyOpen) {
+      setApplyForm((prev) => ({
+        name: prev.name || user.name || '',
+        email: prev.email || auth.currentUser?.email || '',
+        region: prev.region,
+        note: prev.note,
+      }));
+    }
+  }, [applyAgencyOpen, user.name]);
+
+  const agencyRegions = Array.from(
+    new Set(agencies.map((a) => a.region.trim()).filter(Boolean))
+  ).sort((a, b) => a.localeCompare(b));
+
+  const handleApplyAgencySubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!applyForm.note.trim() || applyForm.note.trim().length < 5) {
+      setApplyFeedback({ tone: 'err', text: 'Please include a short note (at least 5 characters).' });
+      return;
+    }
+    setApplySubmitting(true);
+    setApplyFeedback(null);
+    const res = await applyForGenCApi({
+      name: applyForm.name.trim() || undefined,
+      email: applyForm.email.trim() || undefined,
+      region: applyForm.region.trim() || undefined,
+      note: applyForm.note.trim(),
+    });
+    setApplySubmitting(false);
+    if (!res.ok) {
+      setApplyFeedback({
+        tone: 'err',
+        text: res.error || 'Application could not be submitted. Please sign in and try again.',
+      });
+      return;
+    }
+    setApplyFeedback({
+      tone: 'ok',
+      text: 'Application submitted for Super Admin review.',
+    });
+    setApplyForm((prev) => ({ ...prev, region: '', note: '' }));
+    showToast('Agency / GenC application submitted');
+  };
+
   const filtered = videos.filter((v) =>
-    activeTab === 'For You' ? true : v.category === activeTab
+    activeTab === 'For You' || activeTab === 'Agency' ? true : v.category === activeTab
   );
   const activeList = filtered.length > 0 ? filtered : videos;
   const safeIdx = activeList.length > 0 ? currentIndex % activeList.length : 0;
@@ -107,19 +200,19 @@ export const HomeFeedScreen: React.FC<HomeFeedProps> = ({
 
   return (
     <div className="relative flex-1 bg-black overflow-hidden select-none flex flex-col">
-      {/* Top Navigation Bar: Games | Following | For You | Trending + Search */}
-      <header className="relative z-20 flex items-center justify-between px-4 pt-3 pb-2">
+      {/* Top Navigation Bar: Games | Following | For You | Trending | Agency + Search */}
+      <header className="relative z-20 flex items-center justify-between gap-1.5 px-2.5 pt-3 pb-2 bg-gradient-to-b from-black/80 via-black/45 to-transparent">
         <button
           type="button"
           onClick={() => onNavigate('games')}
           aria-label="Open Games"
-          className="px-2.5 py-1 rounded-full vm-gloss-dark-btn border-[#F5B82E]/50 text-[#FFE07D] text-[10px] font-bold flex items-center gap-1 hover:brightness-125"
+          className="px-2 py-1 rounded-full vm-gloss-dark-btn border-[#F5B82E]/50 text-[#FFE07D] text-[10px] font-bold flex items-center gap-1 hover:brightness-125 shrink-0"
         >
-          <Gamepad2 className="w-3.5 h-3.5" />
+          <Gamepad2 className="w-3 h-3" />
           <span>Games</span>
         </button>
-        <div className="flex items-center gap-5">
-          {(['Following', 'For You', 'Trending'] as const).map((tab) => {
+        <div className="flex items-center justify-center gap-2.5 sm:gap-4 min-w-0">
+          {(['Following', 'For You', 'Trending', 'Agency'] as const).map((tab) => {
             const isActive = activeTab === tab;
             return (
               <button
@@ -129,13 +222,13 @@ export const HomeFeedScreen: React.FC<HomeFeedProps> = ({
                   setActiveTab(tab);
                   setCurrentIndex(0);
                 }}
-                className={`relative pb-1 text-[13px] font-semibold whitespace-nowrap transition-colors ${
+                className={`relative pb-1 text-[11.5px] sm:text-[12.5px] font-semibold whitespace-nowrap transition-colors ${
                   isActive ? 'text-white font-bold' : 'text-zinc-300/80 hover:text-white'
                 }`}
               >
                 {tab}
                 {isActive && (
-                  <span className="absolute left-1/2 -translate-x-1/2 -bottom-0.5 w-8 h-[2.5px] rounded-full bg-[#FF2436] shadow-[0_0_8px_#FF2436]" />
+                  <span className="absolute left-1/2 -translate-x-1/2 -bottom-0.5 w-6 h-[2.5px] rounded-full bg-[#FF2436] shadow-[0_0_8px_#FF2436]" />
                 )}
               </button>
             );
@@ -145,13 +238,213 @@ export const HomeFeedScreen: React.FC<HomeFeedProps> = ({
           type="button"
           onClick={() => onNavigate('discover')}
           aria-label="Discover creators"
-          className="w-8 h-8 flex items-center justify-center text-white/90 hover:text-white"
+          className="w-7 h-7 flex items-center justify-center text-white/90 hover:text-white shrink-0"
         >
-          <Search className="w-5 h-5" />
+          <Search className="w-[18px] h-[18px]" />
         </button>
       </header>
 
-      {!video ? (
+      {activeTab === 'Agency' ? (
+        <div className="flex-1 overflow-y-auto px-3.5 pb-6 pt-2 space-y-3 no-scrollbar select-text bg-[#0B0406]">
+          {/* Banner */}
+          <div className="rounded-2xl vm-card-gold p-3.5 flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <Building2 className="w-4 h-4 text-[#FFE07D] shrink-0" />
+                <h2 className="text-sm font-display font-bold text-white truncate">
+                  Approved Agencies
+                </h2>
+              </div>
+              <p className="text-[11px] text-zinc-300 mt-1 leading-snug">
+                Public directory of active, verified agencies. Separate from CP program.
+              </p>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => void loadPublicAgencies(agencySearch, agencyRegion)}
+                disabled={agenciesLoading}
+                aria-label="Refresh agencies"
+                className="w-8 h-8 rounded-full vm-gloss-dark-btn flex items-center justify-center text-zinc-200 disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${agenciesLoading ? 'animate-spin' : ''}`} />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setApplyFeedback(null);
+                  setApplyAgencyOpen(true);
+                }}
+                className="px-3 h-8 rounded-full vm-gloss-gold text-[11px] font-extrabold whitespace-nowrap"
+              >
+                Apply
+              </button>
+            </div>
+          </div>
+
+          {/* Search & Region Filter */}
+          <div className="space-y-2">
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={agencySearch}
+                onChange={(e) => setAgencySearch(e.target.value)}
+                placeholder="Search agency name, code, owner or region..."
+                className="w-full h-9 pl-8 pr-8 rounded-xl vm-input text-xs text-white placeholder:text-zinc-500"
+              />
+              {agencySearch && (
+                <button
+                  type="button"
+                  onClick={() => setAgencySearch('')}
+                  aria-label="Clear agency search"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-white"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
+            {(agencyRegions.length > 0 || agencyRegion !== 'all') && (
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+                <button
+                  type="button"
+                  onClick={() => setAgencyRegion('all')}
+                  className={`px-2.5 py-1 rounded-full text-[10px] font-bold shrink-0 ${
+                    agencyRegion === 'all' ? 'vm-gloss-red text-white' : 'vm-gloss-dark-btn text-zinc-300'
+                  }`}
+                >
+                  All Regions
+                </button>
+                {agencyRegions.map((reg) => (
+                  <button
+                    key={reg}
+                    type="button"
+                    onClick={() => setAgencyRegion(reg)}
+                    className={`px-2.5 py-1 rounded-full text-[10px] font-bold shrink-0 inline-flex items-center gap-1 ${
+                      agencyRegion === reg ? 'vm-gloss-red text-white' : 'vm-gloss-dark-btn text-zinc-300'
+                    }`}
+                  >
+                    <Globe className="w-2.5 h-2.5" />
+                    <span>{reg}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* States & Directory List */}
+          {agenciesLoading ? (
+            <div className="py-12 flex flex-col items-center justify-center gap-2 text-zinc-400">
+              <Loader2 className="w-6 h-6 animate-spin text-[#FFE07D]" />
+              <p className="text-xs">Loading approved agencies...</p>
+            </div>
+          ) : agenciesError ? (
+            <div className="rounded-2xl border border-red-500/40 bg-red-950/30 p-4 text-center space-y-2.5">
+              <AlertTriangle className="w-6 h-6 text-red-400 mx-auto" />
+              <p className="text-xs text-red-200">{agenciesError}</p>
+              <button
+                type="button"
+                onClick={() => void loadPublicAgencies(agencySearch, agencyRegion)}
+                className="px-4 py-1.5 rounded-full vm-gloss-dark-btn text-xs font-bold text-white"
+              >
+                Retry
+              </button>
+            </div>
+          ) : agencies.length === 0 ? (
+            <div className="rounded-2xl vm-card-dark border border-white/10 p-6 text-center space-y-2.5">
+              <div className="w-12 h-12 rounded-full bg-[#F5B82E]/15 border border-[#F5B82E]/40 flex items-center justify-center mx-auto">
+                <Building2 className="w-6 h-6 text-[#FFE07D]" />
+              </div>
+              <h3 className="text-sm font-display font-bold text-white">
+                {agencySearch || agencyRegion !== 'all'
+                  ? 'No Approved Agencies Found'
+                  : 'No Approved Agencies Yet'}
+              </h3>
+              <p className="text-[11px] text-zinc-400 max-w-[260px] mx-auto">
+                {agencySearch || agencyRegion !== 'all'
+                  ? 'Try clearing your search or selecting another region.'
+                  : 'Only active agencies approved by Super Admin appear in this public directory.'}
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setApplyFeedback(null);
+                  setApplyAgencyOpen(true);
+                }}
+                className="mt-1 px-4 py-2 rounded-full vm-gloss-gold text-xs font-extrabold"
+              >
+                Apply for Agency / GenC
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between px-0.5 text-[10px] font-semibold text-zinc-400 uppercase tracking-wider">
+                <span>{agencies.length} Approved {agencies.length === 1 ? 'Agency' : 'Agencies'}</span>
+                <span>Tap for details</span>
+              </div>
+              {agencies.map((ag) => (
+                <button
+                  key={ag.id}
+                  type="button"
+                  onClick={() => setSelectedAgency(ag)}
+                  className="w-full text-left rounded-2xl vm-card-dark border border-white/10 hover:border-[#F5B82E]/50 p-3 space-y-2.5 transition-colors"
+                >
+                  <div className="flex items-center gap-3">
+                    {ag.logoUrl ? (
+                      <img
+                        src={ag.logoUrl}
+                        alt={ag.name}
+                        referrerPolicy="no-referrer"
+                        className="w-11 h-11 rounded-xl object-cover border border-[#F5B82E]/40 shrink-0 bg-black"
+                      />
+                    ) : (
+                      <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-[#E50914]/40 to-[#F5B82E]/30 border border-[#F5B82E]/50 flex items-center justify-center text-sm font-display font-extrabold text-[#FFE07D] shrink-0">
+                        {ag.name.slice(0, 2).toUpperCase()}
+                      </div>
+                    )}
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <h3 className="text-[13px] font-display font-bold text-white truncate">
+                          {ag.name}
+                        </h3>
+                        <span className="px-1.5 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 text-[9px] font-bold uppercase shrink-0">
+                          Approved
+                        </span>
+                      </div>
+                      <p className="text-[10.5px] text-zinc-400 truncate mt-0.5">
+                        <span className="font-mono-num text-[#FFE07D]">{ag.agencyCode}</span>
+                        {ag.region ? ` · ${ag.region}` : ''}
+                      </p>
+                      <p className="text-[10.5px] text-zinc-300 truncate">
+                        Owner: {ag.ownerName || 'Verified Representative'}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-4 gap-1.5 pt-2 border-t border-white/10">
+                    <div className="text-center">
+                      <p className="text-[11px] font-mono-num font-bold text-white">{ag.hostsCount}</p>
+                      <p className="text-[9px] text-zinc-400">Hosts</p>
+                    </div>
+                    <div className="text-center">
+                      <p className="text-[11px] font-mono-num font-bold text-white">{ag.memberCount}</p>
+                      <p className="text-[9px] text-zinc-400">Members</p>
+                    </div>
+                    <div className="text-center">
+                      <p className="text-[11px] font-mono-num font-bold text-white">{ag.activeRoomsCount}</p>
+                      <p className="text-[9px] text-zinc-400">Rooms</p>
+                    </div>
+                    <div className="text-center">
+                      <p className="text-[11px] font-mono-num font-bold text-[#FFE07D]">{ag.performanceScore}</p>
+                      <p className="text-[9px] text-zinc-400">Score</p>
+                    </div>
+                  </div>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      ) : !video ? (
         <div className="flex-1 flex flex-col items-center justify-center px-6 text-center space-y-3">
           <div className="w-16 h-16 rounded-full vm-card-gold flex items-center justify-center">
             <Film className="w-8 h-8 text-[#FFE07D]" />
@@ -479,6 +772,196 @@ export const HomeFeedScreen: React.FC<HomeFeedProps> = ({
             />
             <button type="submit" className="w-full h-10 rounded-full vm-gloss-red text-xs font-bold text-white">
               Submit Report
+            </button>
+          </form>
+        </div>
+      )}
+
+      {/* Agency Details Modal (public-safe fields only) */}
+      {selectedAgency && (
+        <div className="absolute inset-0 z-40 bg-black/80 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div className="w-full rounded-t-3xl sm:rounded-3xl vm-modal-sheet border p-4 space-y-3 max-h-[85%] overflow-y-auto no-scrollbar">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-3 min-w-0">
+                {selectedAgency.logoUrl ? (
+                  <img
+                    src={selectedAgency.logoUrl}
+                    alt={selectedAgency.name}
+                    referrerPolicy="no-referrer"
+                    className="w-12 h-12 rounded-xl object-cover border border-[#F5B82E]/50 shrink-0"
+                  />
+                ) : (
+                  <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-[#E50914]/40 to-[#F5B82E]/30 border border-[#F5B82E]/50 flex items-center justify-center text-base font-display font-extrabold text-[#FFE07D] shrink-0">
+                    {selectedAgency.name.slice(0, 2).toUpperCase()}
+                  </div>
+                )}
+                <div className="min-w-0">
+                  <h3 className="text-sm font-display font-bold text-slate-900 dark:text-white truncate">
+                    {selectedAgency.name}
+                  </h3>
+                  <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
+                    <span className="text-[10px] font-mono-num text-[#F5B82E] font-bold">
+                      {selectedAgency.agencyCode}
+                    </span>
+                    <span className="px-1.5 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-emerald-400 text-[9px] font-bold uppercase">
+                      Approved
+                    </span>
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedAgency(null)}
+                aria-label="Close agency details"
+                className="w-7 h-7 rounded-full vm-gloss-dark-btn flex items-center justify-center shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="rounded-2xl vm-card-dark border border-white/10 p-3 space-y-1.5 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-zinc-400">Owner / Rep</span>
+                <span className="font-semibold text-white truncate">
+                  {selectedAgency.ownerName || 'Verified Representative'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-zinc-400">Region</span>
+                <span className="font-semibold text-white">{selectedAgency.region || 'Global'}</span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-zinc-400">Agency ID</span>
+                <span className="font-mono-num text-[11px] text-zinc-300 truncate">{selectedAgency.id}</span>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <div className="rounded-xl vm-card-dark border border-white/10 p-2.5 flex items-center gap-2">
+                <Users className="w-4 h-4 text-[#FFE07D] shrink-0" />
+                <div>
+                  <p className="text-xs font-mono-num font-bold text-white">{selectedAgency.memberCount}</p>
+                  <p className="text-[10px] text-zinc-400">Members</p>
+                </div>
+              </div>
+              <div className="rounded-xl vm-card-dark border border-white/10 p-2.5 flex items-center gap-2">
+                <Award className="w-4 h-4 text-[#FFE07D] shrink-0" />
+                <div>
+                  <p className="text-xs font-mono-num font-bold text-white">{selectedAgency.hostsCount}</p>
+                  <p className="text-[10px] text-zinc-400">Hosts</p>
+                </div>
+              </div>
+              <div className="rounded-xl vm-card-dark border border-white/10 p-2.5 flex items-center gap-2">
+                <Radio className="w-4 h-4 text-[#FF4657] shrink-0" />
+                <div>
+                  <p className="text-xs font-mono-num font-bold text-white">{selectedAgency.activeRoomsCount}</p>
+                  <p className="text-[10px] text-zinc-400">Active Rooms</p>
+                </div>
+              </div>
+              <div className="rounded-xl vm-card-dark border border-white/10 p-2.5 flex items-center gap-2">
+                <Flame className="w-4 h-4 text-[#FFE07D] shrink-0" />
+                <div>
+                  <p className="text-xs font-mono-num font-bold text-white">
+                    {selectedAgency.performanceScore} · {selectedAgency.monthlyPoints} pts
+                  </p>
+                  <p className="text-[10px] text-zinc-400">Score &amp; Monthly</p>
+                </div>
+              </div>
+            </div>
+
+            <p className="text-[10px] text-zinc-400 text-center">
+              Private contact details are protected and visible only to assigned GenC / Super Admin.
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedAgency(null);
+                setApplyFeedback(null);
+                setApplyAgencyOpen(true);
+              }}
+              className="w-full h-10 rounded-full vm-gloss-gold text-xs font-extrabold"
+            >
+              Apply for Agency / GenC
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Apply for Agency / GenC Modal */}
+      {applyAgencyOpen && (
+        <div className="absolute inset-0 z-40 bg-black/80 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <form
+            onSubmit={handleApplyAgencySubmit}
+            className="w-full rounded-t-3xl sm:rounded-3xl vm-modal-sheet border p-4 space-y-2.5 max-h-[85%] overflow-y-auto no-scrollbar"
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-display font-bold text-slate-900 dark:text-white">
+                  Apply for Agency / GenC
+                </h3>
+                <p className="text-[10px] text-zinc-400">
+                  Reviewed by Super Admin · Separate from CP program
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setApplyAgencyOpen(false)}
+                aria-label="Close application modal"
+                className="w-7 h-7 rounded-full vm-gloss-dark-btn flex items-center justify-center"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {applyFeedback && (
+              <div
+                className={`rounded-xl px-3 py-2 text-[11px] font-semibold ${
+                  applyFeedback.tone === 'ok'
+                    ? 'bg-emerald-500/15 border border-emerald-400/40 text-emerald-300'
+                    : 'bg-red-500/15 border border-red-400/40 text-red-300'
+                }`}
+              >
+                {applyFeedback.text}
+              </div>
+            )}
+
+            <input
+              type="text"
+              value={applyForm.name}
+              onChange={(e) => setApplyForm((p) => ({ ...p, name: e.target.value }))}
+              placeholder="Your Name / Agency Name"
+              className="w-full h-9 px-3 rounded-xl vm-input text-xs text-white placeholder:text-zinc-500"
+            />
+            <div className="grid grid-cols-2 gap-2">
+              <input
+                type="email"
+                value={applyForm.email}
+                onChange={(e) => setApplyForm((p) => ({ ...p, email: e.target.value }))}
+                placeholder="Contact Email"
+                className="h-9 px-3 rounded-xl vm-input text-xs text-white placeholder:text-zinc-500"
+              />
+              <input
+                type="text"
+                value={applyForm.region}
+                onChange={(e) => setApplyForm((p) => ({ ...p, region: e.target.value }))}
+                placeholder="Region (e.g. Middle East)"
+                className="h-9 px-3 rounded-xl vm-input text-xs text-white placeholder:text-zinc-500"
+              />
+            </div>
+            <textarea
+              rows={3}
+              value={applyForm.note}
+              onChange={(e) => setApplyForm((p) => ({ ...p, note: e.target.value }))}
+              placeholder="Tell us about your agency, host network, or GenC experience..."
+              className="w-full rounded-xl vm-input p-2.5 text-xs text-white placeholder:text-zinc-500 resize-none"
+            />
+            <button
+              type="submit"
+              disabled={applySubmitting}
+              className="w-full h-10 rounded-full vm-gloss-red text-xs font-bold text-white disabled:opacity-50 inline-flex items-center justify-center gap-1.5"
+            >
+              {applySubmitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              <span>{applySubmitting ? 'Submitting...' : 'Submit Application'}</span>
             </button>
           </form>
         </div>

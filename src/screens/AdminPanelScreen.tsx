@@ -68,7 +68,11 @@ import {
   updateAdminUserApi,
   updateAdminVipLevelApi,
 } from '../services/permissionsApi';
-import { saveAppConfigToFirestore } from '../services/firebaseDataService';
+import {
+  fetchAdminUserDetailFromFirestore,
+  fetchRegisteredUsersFromFirestore,
+  saveAppConfigToFirestore,
+} from '../services/firebaseDataService';
 import { useTheme } from '../theme/ThemeContext';
 import { VIDMATE_THEMES } from '../theme/themes';
 import { GiftArtwork } from '../components/VidMateBrand';
@@ -151,7 +155,12 @@ export const AdminPanelScreen: React.FC<AdminPanelScreenProps> = ({
   const [dashboard, setDashboard] = useState<AdminDashboardData | null>(null);
 
   // Section B: Users
+  const USERS_PAGE_SIZE = 15;
   const [users, setUsers] = useState<AdminUserRecord[]>([]);
+  const [usersLoading, setUsersLoading] = useState(false);
+  const [usersError, setUsersError] = useState<string | null>(null);
+  const [usersTotal, setUsersTotal] = useState(0);
+  const [usersPage, setUsersPage] = useState(1);
   const [userSearch, setUserSearch] = useState('');
   const [userStatusFilter, setUserStatusFilter] = useState<string>('all');
   const [editingUser, setEditingUser] = useState<AdminUserRecord | null>(null);
@@ -173,10 +182,19 @@ export const AdminPanelScreen: React.FC<AdminPanelScreenProps> = ({
 
   // Section C: Wallet
   const [walletUserId, setWalletUserId] = useState('');
+  const [walletUserSearch, setWalletUserSearch] = useState('');
   const [walletMode, setWalletMode] = useState<'add' | 'deduct'>('add');
   const [walletAmount, setWalletAmount] = useState('500');
   const [walletReason, setWalletReason] = useState('');
   const [walletTxs, setWalletTxs] = useState<AdminWalletTransaction[]>([]);
+  const [walletTxSearch, setWalletTxSearch] = useState('');
+  const [walletTxError, setWalletTxError] = useState<string | null>(null);
+  const [walletSubmitting, setWalletSubmitting] = useState(false);
+  const [walletIdempKey, setWalletIdempKey] = useState<string | null>(null);
+  const [walletBanner, setWalletBanner] = useState<{
+    text: string;
+    tone: 'ok' | 'err' | 'warn';
+  } | null>(null);
 
   // Section D: VIP & Levels
   const [vipUserId, setVipUserId] = useState('');
@@ -254,18 +272,115 @@ export const AdminPanelScreen: React.FC<AdminPanelScreenProps> = ({
   }, []);
 
   const loadUsers = useCallback(
-    async (q = userSearch, st = userStatusFilter) => {
-      const res = await fetchAdminUsersApi(q, st);
-      if (res.ok) {
-        setUsers(res.users);
-        if (!walletUserId && res.users.length > 0) setWalletUserId(res.users[0].id);
-        if (!vipUserId && res.users.length > 0) {
-          setVipUserId(res.users[0].id);
-          setVipLevelInput(String(res.users[0].vipLevel ?? 0));
-          setLevelInput(String(res.users[0].level ?? 1));
-          setFrameInput(res.users[0].equippedFrame || 'Royal Crimson Frame');
-          setEntryEffectInput(res.users[0].entryEffect || 'Standard');
+    async (q = userSearch, st = userStatusFilter, page = 1) => {
+      setUsersLoading(true);
+      setUsersError(null);
+      try {
+        const [backendRes, firestoreRes] = await Promise.all([
+          fetchAdminUsersApi(q, st, 1, 200),
+          fetchRegisteredUsersFromFirestore(200),
+        ]);
+
+        if (!backendRes.ok && !firestoreRes.ok) {
+          setUsers([]);
+          setUsersTotal(0);
+          setUsersError(
+            backendRes.error || firestoreRes.error || 'Failed to load registered users.'
+          );
+          return;
         }
+
+        const merged = new Map<string, AdminUserRecord>();
+        for (const u of backendRes.users) {
+          const key = u.uid || u.id;
+          merged.set(key, { ...u, source: 'backend' });
+        }
+
+        for (const fu of firestoreRes.users) {
+          const existing = merged.get(fu.uid);
+          if (existing) {
+            merged.set(fu.uid, {
+              ...existing,
+              name:
+                existing.name && existing.name !== 'VidMate User'
+                  ? existing.name
+                  : fu.name,
+              handle: existing.handle || fu.handle,
+              avatar: existing.avatar || fu.avatar,
+              vipLevel: Math.max(existing.vipLevel || 0, fu.vipLevel || 0),
+              level: Math.max(existing.level || 0, fu.level || 0),
+              verified: existing.verified || fu.verified,
+              email: existing.email || fu.email,
+              source: 'merged',
+            });
+          } else {
+            merged.set(fu.uid, {
+              id: fu.uid,
+              uid: fu.uid,
+              email: fu.email,
+              name: fu.name,
+              handle: fu.handle,
+              bio: '',
+              avatar: fu.avatar,
+              coverId: fu.coverId || 'royal-red-gold',
+              countryCode: fu.countryCode || 'US',
+              city: fu.city || '',
+              vipLevel: fu.vipLevel || 0,
+              level: fu.level || 0,
+              coins: typeof fu.coins === 'number' ? fu.coins : 0,
+              followersCount: fu.followersCount || 0,
+              followingCount: fu.followingCount || 0,
+              verified: Boolean(fu.verified),
+              accountStatus: 'active',
+              source: 'firestore',
+              updatedAt: fu.updatedAt || new Date().toISOString(),
+            });
+          }
+        }
+
+        const qLower = q.trim().toLowerCase();
+        const combined = Array.from(merged.values())
+          .filter((u) => {
+            if (st !== 'all' && u.accountStatus !== st) return false;
+            if (!qLower) return true;
+            return (
+              u.id.toLowerCase().includes(qLower) ||
+              (u.uid || '').toLowerCase().includes(qLower) ||
+              u.name.toLowerCase().includes(qLower) ||
+              u.handle.toLowerCase().includes(qLower) ||
+              (u.email || '').toLowerCase().includes(qLower)
+            );
+          })
+          .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+
+        if (!backendRes.ok && firestoreRes.ok) {
+          setUsersError(
+            `Backend user API unavailable (${backendRes.error || 'auth/network error'}). Showing registered Firestore profiles.`
+          );
+        }
+
+        setUsers(combined);
+        setUsersTotal(combined.length);
+        setUsersPage(page);
+
+        if (!walletUserId && combined.length > 0) {
+          setWalletUserId(combined[0].id);
+        }
+        if (!vipUserId && combined.length > 0) {
+          setVipUserId(combined[0].id);
+          setVipLevelInput(String(combined[0].vipLevel ?? 0));
+          setLevelInput(String(combined[0].level ?? 1));
+          setFrameInput(combined[0].equippedFrame || 'Royal Crimson Frame');
+          setEntryEffectInput(combined[0].entryEffect || 'Standard');
+        }
+      } catch (err) {
+        setUsers([]);
+        setUsersTotal(0);
+        setUsersError(
+          err instanceof Error ? err.message : 'Unexpected error while loading users.'
+        );
+      } finally {
+        setUsersLoading(false);
       }
     },
     [userSearch, userStatusFilter, vipUserId, walletUserId]
@@ -286,12 +401,19 @@ export const AdminPanelScreen: React.FC<AdminPanelScreenProps> = ({
             notify(res.error, 'err');
           }
         } else if (tab === 'users') {
-          await loadUsers();
+          await loadUsers(userSearch, userStatusFilter, usersPage);
         } else if (tab === 'wallet') {
-          const [, txs] = await Promise.all([loadUsers('', 'all'), fetchAdminWalletTransactionsApi()]);
-          setWalletTxs(txs);
+          setWalletTxError(null);
+          const [, txRes] = await Promise.all([
+            loadUsers('', 'all', 1),
+            fetchAdminWalletTransactionsApi(walletTxSearch, 150),
+          ]);
+          setWalletTxs(txRes.transactions);
+          if (!txRes.ok) {
+            setWalletTxError(txRes.error || 'Failed to load wallet transactions.');
+          }
         } else if (tab === 'vip') {
-          await loadUsers('', 'all');
+          await loadUsers('', 'all', 1);
         } else if (tab === 'gifts') {
           const list = await fetchAdminGiftsApi();
           setGifts(list);
@@ -326,12 +448,48 @@ export const AdminPanelScreen: React.FC<AdminPanelScreenProps> = ({
         setLoading(false);
       }
     },
-    [applyServerSettings, canOpenAdmin, loadUsers, notify, reportFilter]
+    [
+      applyServerSettings,
+      canOpenAdmin,
+      loadUsers,
+      notify,
+      reportFilter,
+      userSearch,
+      userStatusFilter,
+      usersPage,
+      walletTxSearch,
+    ]
   );
 
   useEffect(() => {
     void loadActiveTab(activeTab);
-  }, [activeTab, loadActiveTab]);
+  }, [activeTab]);
+
+  // Enrich selected wallet user email/balance from Firestore when missing (admin-only rule)
+  useEffect(() => {
+    if (!walletUserId || !canOpenAdmin) return;
+    const target = users.find((u) => u.id === walletUserId || u.uid === walletUserId);
+    if (!target || (target.email && target.source !== 'firestore')) return;
+    let cancelled = false;
+    void fetchAdminUserDetailFromFirestore(target.uid || target.id).then((detail) => {
+      if (cancelled || (!detail.email && typeof detail.coins !== 'number')) return;
+      setUsers((prev) =>
+        prev.map((u) =>
+          u.id === target.id
+            ? {
+                ...u,
+                email: u.email || detail.email,
+                city: u.city || detail.city || '',
+                coins: u.source === 'firestore' && typeof detail.coins === 'number' ? detail.coins : u.coins,
+              }
+            : u
+        )
+      );
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [walletUserId, canOpenAdmin]);
 
   useEffect(() => {
     const selectedVipUser = users.find((u) => u.id === vipUserId || u.uid === vipUserId);
@@ -430,48 +588,104 @@ export const AdminPanelScreen: React.FC<AdminPanelScreenProps> = ({
 
   const handleWalletAdjust = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (walletSubmitting) return;
+    setWalletBanner(null);
+
     const amount = Math.floor(Number(walletAmount));
     const reason = walletReason.trim();
-    if (!walletUserId) {
-      notify('Select a user first', 'err');
+    const targetUser = users.find((u) => u.id === walletUserId || u.uid === walletUserId);
+
+    if (!walletUserId || !targetUser) {
+      setWalletBanner({ text: 'Search and select a real registered user first.', tone: 'err' });
       return;
     }
-    if (!Number.isFinite(amount) || amount <= 0) {
-      notify('Enter a positive coin amount', 'err');
+    if (!Number.isFinite(amount) || amount <= 0 || amount > 100_000_000) {
+      setWalletBanner({ text: 'Enter a positive integer coin amount (up to 100,000,000).', tone: 'err' });
       return;
     }
-    if (!reason) {
-      notify('Reason is required for ledger audit', 'err');
+    if (reason.length < 3) {
+      setWalletBanner({ text: 'A clear reason (at least 3 characters) is required for audit logs.', tone: 'err' });
       return;
     }
+    if (walletMode === 'deduct' && targetUser.coins < amount) {
+      setWalletBanner({
+        text: `Cannot deduct ${amount.toLocaleString()} coins: balance is only ${targetUser.coins.toLocaleString()} coins.`,
+        tone: 'err',
+      });
+      return;
+    }
+
+    // Reuse one idempotency key per confirmed transfer attempt to prevent duplicate credits
+    const idempKey = walletIdempKey || makeIdempotencyKey();
+    setWalletIdempKey(idempKey);
+
+    const currentBalance = Number(targetUser.coins || 0);
+    const projectedBalance =
+      walletMode === 'add' ? currentBalance + amount : currentBalance - amount;
 
     const execute = async () => {
-      const res = await adjustAdminWalletApi({
-        userId: walletUserId,
-        mode: walletMode,
-        amount,
-        reason,
-        idempotencyKey: makeIdempotencyKey(),
-      });
-      if (!res.ok) {
-        notify(res.error || 'Wallet adjustment failed', 'err');
-        return;
+      if (walletSubmitting) return;
+      setWalletSubmitting(true);
+      try {
+        const res = await adjustAdminWalletApi({
+          userId: targetUser.uid || targetUser.id,
+          mode: walletMode,
+          amount,
+          reason,
+          idempotencyKey: idempKey,
+          createIfMissing: targetUser.source === 'firestore',
+          targetName: targetUser.name,
+          targetEmail: targetUser.email,
+        });
+        if (!res.ok) {
+          setWalletBanner({
+            text: res.error || 'Wallet transaction failed. Please verify backend connectivity and permissions.',
+            tone: 'err',
+          });
+          notify(res.error || 'Wallet adjustment failed', 'err');
+          return;
+        }
+        const nextCoins = typeof res.coins === 'number' ? res.coins : projectedBalance;
+        setUsers((prev) =>
+          prev.map((u) =>
+            u.id === targetUser.id || u.uid === targetUser.uid
+              ? { ...u, coins: nextCoins, source: u.source === 'firestore' ? 'merged' : u.source }
+              : u
+          )
+        );
+        if (res.duplicate) {
+          setWalletBanner({
+            text: `Duplicate transaction blocked safely. Existing TX: ${res.transaction?.id || 'recorded'} · Balance: ${nextCoins.toLocaleString()} coins.`,
+            tone: 'warn',
+          });
+        } else {
+          setWalletBanner({
+            text: `${walletMode === 'add' ? 'Added' : 'Deducted'} ${amount.toLocaleString()} coins for ${targetUser.name} (${res.transaction?.id || 'OK'}). New balance: ${nextCoins.toLocaleString()} coins.`,
+            tone: 'ok',
+          });
+          notify(`${walletMode === 'add' ? 'Added' : 'Deducted'} ${amount.toLocaleString()} coins`);
+        }
+        setWalletReason('');
+        setWalletIdempKey(null);
+        const txRes = await fetchAdminWalletTransactionsApi(walletTxSearch, 150);
+        setWalletTxs(txRes.transactions);
+        if (!txRes.ok) {
+          setWalletTxError(txRes.error || 'Failed to refresh transaction ledger.');
+        } else {
+          setWalletTxError(null);
+        }
+        await loadUsers('', 'all', 1);
+      } finally {
+        setWalletSubmitting(false);
       }
-      notify(`${walletMode === 'add' ? 'Added' : 'Deducted'} ${amount.toLocaleString()} coins`);
-      setWalletReason('');
-      await loadActiveTab('wallet');
     };
 
-    if (walletMode === 'deduct') {
-      setConfirmState({
-        title: 'Confirm Coin Deduction',
-        message: `Deduct ${amount.toLocaleString()} coins from ${walletUserId}?`,
-        confirmLabel: 'Deduct Coins',
-        onConfirm: execute,
-      });
-    } else {
-      await execute();
-    }
+    setConfirmState({
+      title: walletMode === 'add' ? 'Confirm Coin Credit' : 'Confirm Coin Deduction',
+      message: `${walletMode === 'add' ? 'Add' : 'Deduct'} ${amount.toLocaleString()} coins ${walletMode === 'add' ? 'to' : 'from'} ${targetUser.name} (UID: ${targetUser.uid || targetUser.id})?\nBalance: ${currentBalance.toLocaleString()} → ${projectedBalance.toLocaleString()} coins\nReason: ${reason}`,
+      confirmLabel: walletMode === 'add' ? `Confirm +${amount.toLocaleString()}` : `Confirm -${amount.toLocaleString()}`,
+      onConfirm: execute,
+    });
   };
 
   const handleVipSave = async (e: React.FormEvent) => {
@@ -737,218 +951,507 @@ export const AdminPanelScreen: React.FC<AdminPanelScreenProps> = ({
         )}
 
         {/* SECTION B: USERS */}
-        {activeTab === 'users' && (
-          <div className="space-y-3">
-            <div className="flex gap-2">
-              <div className="flex-1 relative">
-                <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-                <input
-                  type="text"
-                  value={userSearch}
-                  onChange={(e) => setUserSearch(e.target.value)}
-                  onKeyDown={(e) => e.key === 'Enter' && void loadUsers(userSearch, userStatusFilter)}
-                  placeholder="Search name, handle, ID, email..."
-                  className="w-full h-9 pl-8 pr-3 rounded-xl vm-input text-xs"
-                />
-              </div>
-              <button
-                type="button"
-                onClick={() => void loadUsers(userSearch, userStatusFilter)}
-                className="px-3 h-9 rounded-xl vm-gloss-red text-xs font-bold text-white"
-              >
-                Find
-              </button>
-            </div>
-
-            <div className="flex gap-1.5 overflow-x-auto no-scrollbar">
-              {(['all', 'active', 'banned', 'suspended', 'frozen', 'held'] as const).map((st) => (
+        {activeTab === 'users' && (() => {
+          const totalPages = Math.max(1, Math.ceil(users.length / USERS_PAGE_SIZE));
+          const safePage = Math.min(usersPage, totalPages);
+          const pageStart = (safePage - 1) * USERS_PAGE_SIZE;
+          const pagedUsers = users.slice(pageStart, pageStart + USERS_PAGE_SIZE);
+          return (
+            <div className="space-y-3">
+              <div className="flex gap-2">
+                <div className="flex-1 relative">
+                  <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="text"
+                    value={userSearch}
+                    onChange={(e) => {
+                      setUserSearch(e.target.value);
+                      setUsersPage(1);
+                    }}
+                    onKeyDown={(e) =>
+                      e.key === 'Enter' && void loadUsers(userSearch, userStatusFilter, 1)
+                    }
+                    placeholder="Search UID, username, @handle, email..."
+                    className="w-full h-9 pl-8 pr-3 rounded-xl vm-input text-xs"
+                  />
+                </div>
                 <button
-                  key={st}
                   type="button"
-                  onClick={() => {
-                    setUserStatusFilter(st);
-                    void loadUsers(userSearch, st);
-                  }}
-                  className={`px-2.5 py-1 rounded-lg text-[10px] font-bold capitalize ${
-                    userStatusFilter === st ? 'vm-gloss-gold' : 'vm-gloss-dark-btn'
+                  onClick={() => void loadUsers(userSearch, userStatusFilter, 1)}
+                  className="px-3 h-9 rounded-xl vm-gloss-red text-xs font-bold text-white"
+                >
+                  Find
+                </button>
+              </div>
+
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex gap-1.5 overflow-x-auto no-scrollbar">
+                  {(['all', 'active', 'banned', 'suspended', 'frozen', 'held'] as const).map((st) => (
+                    <button
+                      key={st}
+                      type="button"
+                      onClick={() => {
+                        setUserStatusFilter(st);
+                        setUsersPage(1);
+                        void loadUsers(userSearch, st, 1);
+                      }}
+                      className={`px-2.5 py-1 rounded-lg text-[10px] font-bold capitalize shrink-0 ${
+                        userStatusFilter === st ? 'vm-gloss-gold' : 'vm-gloss-dark-btn'
+                      }`}
+                    >
+                      {st}
+                    </button>
+                  ))}
+                </div>
+                <span className="text-[10px] font-mono-num text-slate-500 dark:text-zinc-400 shrink-0">
+                  {usersTotal} total
+                </span>
+              </div>
+
+              {usersError && (
+                <div className="p-3 rounded-2xl border border-red-500/40 bg-red-500/10 text-[11px] text-red-700 dark:text-red-300 flex items-center justify-between gap-2">
+                  <span>{usersError}</span>
+                  <button
+                    type="button"
+                    onClick={() => void loadUsers(userSearch, userStatusFilter, safePage)}
+                    className="px-2.5 py-1 rounded-lg bg-red-600 text-white text-[10px] font-bold shrink-0"
+                  >
+                    Retry
+                  </button>
+                </div>
+              )}
+
+              {usersLoading ? (
+                <div className="vm-card rounded-2xl p-6 text-center text-xs text-slate-500 dark:text-zinc-400 flex items-center justify-center gap-2">
+                  <RefreshCw className="w-4 h-4 animate-spin text-[#F5B82E]" />
+                  <span>Loading registered users...</span>
+                </div>
+              ) : (
+                <>
+                  <div className="space-y-2">
+                    {pagedUsers.map((u) => (
+                      <div key={u.id} className="vm-card rounded-2xl p-3 space-y-2">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-start gap-2.5 min-w-0">
+                            <img
+                              src={
+                                u.avatar ||
+                                'https://api.dicebear.com/9.x/avataaars/svg?seed=' +
+                                  encodeURIComponent(u.id)
+                              }
+                              alt={u.name}
+                              className="w-10 h-10 rounded-full object-cover border border-white/20 shrink-0"
+                            />
+                            <div className="min-w-0 space-y-0.5">
+                              <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                                {u.name}{' '}
+                                <span className="text-[10px] font-normal text-slate-500 dark:text-zinc-400">
+                                  {u.handle}
+                                </span>
+                              </div>
+                              <div className="text-[10px] font-mono-num text-slate-500 dark:text-zinc-400 truncate">
+                                UID: {u.uid || u.id}
+                              </div>
+                              {u.email && (
+                                <div className="text-[10px] text-slate-600 dark:text-zinc-300 truncate">
+                                  {u.email}
+                                </div>
+                              )}
+                              <div className="text-[10px] font-semibold text-amber-700 dark:text-[#FFE07D] flex items-center gap-1.5 flex-wrap">
+                                <span className="font-mono-num">{u.coins.toLocaleString()} coins</span>
+                                <span className="text-slate-400">·</span>
+                                <span>VIP {u.vipLevel}</span>
+                                <span className="text-slate-400">·</span>
+                                <span>Lv.{u.level}</span>
+                                {u.source === 'firestore' && (
+                                  <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-600 dark:text-cyan-300 text-[9px] font-bold">
+                                    FB Profile
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                          <span
+                            className={`px-2 py-0.5 rounded-md border text-[9px] font-bold uppercase shrink-0 ${STATUS_BADGE_MAP[u.accountStatus]}`}
+                          >
+                            {u.accountStatus}
+                          </span>
+                        </div>
+
+                        {u.statusReason && (
+                          <div className="text-[10px] text-amber-700 dark:text-amber-300 bg-amber-500/10 px-2.5 py-1 rounded-lg">
+                            Reason: {u.statusReason}
+                          </div>
+                        )}
+
+                        <div className="flex items-center gap-1.5 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setWalletUserId(u.id);
+                              setWalletBanner(null);
+                              setWalletIdempKey(null);
+                              setActiveTab('wallet');
+                            }}
+                            className="px-2.5 py-1.5 rounded-xl vm-gloss-gold text-[11px] font-extrabold inline-flex items-center gap-1 shrink-0"
+                          >
+                            <Coins className="w-3 h-3" /> Coins
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingUser(u);
+                              setEditUserForm({
+                                name: u.name,
+                                handle: u.handle,
+                                bio: u.bio || '',
+                                city: u.city || '',
+                                countryCode: u.countryCode || 'US',
+                                verified: u.verified,
+                                adminNotes: u.adminNotes || '',
+                              });
+                            }}
+                            className="flex-1 py-1.5 rounded-xl vm-gloss-dark-btn text-[11px] font-bold inline-flex items-center justify-center gap-1"
+                          >
+                            <Edit3 className="w-3 h-3" /> Edit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setModeratingUser(u);
+                              setModForm({
+                                status: u.accountStatus === 'active' ? 'suspended' : 'active',
+                                reason: u.statusReason || '',
+                                durationHours: '24',
+                              });
+                            }}
+                            className="flex-1 py-1.5 rounded-xl vm-gloss-red text-[11px] font-bold text-white"
+                          >
+                            Status
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                    {pagedUsers.length === 0 && (
+                      <div className="vm-card rounded-2xl p-6 text-center space-y-1">
+                        <Users className="w-7 h-7 text-slate-400 mx-auto" />
+                        <div className="text-xs font-bold text-slate-900 dark:text-white">
+                          No Registered Users Found
+                        </div>
+                        <p className="text-[11px] text-slate-500 dark:text-zinc-400">
+                          Try clearing your search or status filter, or tap Refresh.
+                        </p>
+                      </div>
+                    )}
+                  </div>
+
+                  {totalPages > 1 && (
+                    <div className="flex items-center justify-between gap-2 pt-1">
+                      <button
+                        type="button"
+                        disabled={safePage <= 1}
+                        onClick={() => setUsersPage((p) => Math.max(1, p - 1))}
+                        className="px-3 py-1.5 rounded-xl vm-gloss-dark-btn text-[11px] font-bold disabled:opacity-40"
+                      >
+                        Prev
+                      </button>
+                      <span className="text-[11px] font-mono-num text-slate-600 dark:text-zinc-300">
+                        Page {safePage} of {totalPages}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={safePage >= totalPages}
+                        onClick={() => setUsersPage((p) => Math.min(totalPages, p + 1))}
+                        className="px-3 py-1.5 rounded-xl vm-gloss-dark-btn text-[11px] font-bold disabled:opacity-40"
+                      >
+                        Next
+                      </button>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          );
+        })()}
+
+        {/* SECTION C: COINS & WALLET */}
+        {activeTab === 'wallet' && (() => {
+          const wq = walletUserSearch.trim().toLowerCase();
+          const matchedWalletUsers = wq
+            ? users.filter(
+                (u) =>
+                  u.id.toLowerCase().includes(wq) ||
+                  (u.uid || '').toLowerCase().includes(wq) ||
+                  u.name.toLowerCase().includes(wq) ||
+                  u.handle.toLowerCase().includes(wq) ||
+                  (u.email || '').toLowerCase().includes(wq)
+              )
+            : users;
+          const selectedWalletUser =
+            users.find((u) => u.id === walletUserId || u.uid === walletUserId) || null;
+          const txq = walletTxSearch.trim().toLowerCase();
+          const filteredTxs = txq
+            ? walletTxs.filter(
+                (t) =>
+                  t.id.toLowerCase().includes(txq) ||
+                  t.userId.toLowerCase().includes(txq) ||
+                  t.targetName.toLowerCase().includes(txq) ||
+                  t.reason.toLowerCase().includes(txq) ||
+                  t.adminEmail.toLowerCase().includes(txq)
+              )
+            : walletTxs;
+
+          return (
+            <div className="space-y-3">
+              {walletBanner && (
+                <div
+                  className={`p-3 rounded-2xl border text-[11px] font-semibold flex items-start justify-between gap-2 ${
+                    walletBanner.tone === 'ok'
+                      ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                      : walletBanner.tone === 'warn'
+                      ? 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                      : 'border-red-500/40 bg-red-500/10 text-red-700 dark:text-red-300'
                   }`}
                 >
-                  {st}
-                </button>
-              ))}
-            </div>
+                  <span className="leading-snug">{walletBanner.text}</span>
+                  <button
+                    type="button"
+                    onClick={() => setWalletBanner(null)}
+                    aria-label="Dismiss"
+                    className="shrink-0 opacity-75 hover:opacity-100"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
 
-            <div className="space-y-2">
-              {users.map((u) => (
-                <div key={u.id} className="vm-card rounded-2xl p-3 space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2.5 min-w-0">
+              <form onSubmit={handleWalletAdjust} className="vm-card rounded-2xl p-3.5 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-xs font-bold text-slate-900 dark:text-white">
+                    Admin Coin Transfer (Confirmed & Idempotent)
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void loadActiveTab('wallet')}
+                    className="text-[10px] font-bold text-[#F5B82E] inline-flex items-center gap-1"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />
+                    Sync
+                  </button>
+                </div>
+
+                {/* Search & Select Real Registered User */}
+                <div className="space-y-1.5">
+                  <label className="block text-[10px] text-slate-500 dark:text-zinc-400">
+                    1. Search & Select Target User
+                  </label>
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                    <input
+                      type="text"
+                      value={walletUserSearch}
+                      onChange={(e) => setWalletUserSearch(e.target.value)}
+                      placeholder="Filter by UID, username, @handle, email..."
+                      className="w-full h-9 pl-8 pr-3 rounded-xl vm-input text-xs"
+                    />
+                  </div>
+                  <select
+                    value={walletUserId}
+                    onChange={(e) => {
+                      setWalletUserId(e.target.value);
+                      setWalletIdempKey(null);
+                      setWalletBanner(null);
+                    }}
+                    className="w-full h-9 px-2.5 rounded-xl vm-input text-xs"
+                  >
+                    {matchedWalletUsers.length === 0 ? (
+                      <option value="">No users match search</option>
+                    ) : (
+                      matchedWalletUsers.map((u) => (
+                        <option key={u.id} value={u.id}>
+                          {u.name} ({u.uid || u.id}) — {u.coins.toLocaleString()} coins
+                        </option>
+                      ))
+                    )}
+                  </select>
+                </div>
+
+                {/* Selected User Summary */}
+                {selectedWalletUser && (
+                  <div className="p-2.5 rounded-xl bg-black/5 dark:bg-white/5 border vm-divider flex items-center justify-between gap-2.5">
+                    <div className="flex items-center gap-2 min-w-0">
                       <img
-                        src={u.avatar || 'https://api.dicebear.com/9.x/avataaars/svg?seed=' + encodeURIComponent(u.id)}
-                        alt={u.name}
-                        className="w-10 h-10 rounded-full object-cover border border-white/20 shrink-0"
+                        src={
+                          selectedWalletUser.avatar ||
+                          'https://api.dicebear.com/9.x/avataaars/svg?seed=' +
+                            encodeURIComponent(selectedWalletUser.id)
+                        }
+                        alt={selectedWalletUser.name}
+                        className="w-9 h-9 rounded-full object-cover border border-[#F5B82E]/60 shrink-0"
                       />
                       <div className="min-w-0">
                         <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
-                          {u.name} <span className="text-[10px] font-normal text-slate-500 dark:text-zinc-400">{u.handle}</span>
+                          {selectedWalletUser.name}
                         </div>
-                        <div className="text-[10px] text-slate-500 dark:text-zinc-400 truncate">
-                          ID: {u.id} · VIP {u.vipLevel} · Lv.{u.level} · {u.coins.toLocaleString()} coins
+                        <div className="text-[10px] font-mono-num text-slate-500 dark:text-zinc-400 truncate">
+                          UID: {selectedWalletUser.uid || selectedWalletUser.id}
                         </div>
+                        {selectedWalletUser.email && (
+                          <div className="text-[10px] text-slate-500 dark:text-zinc-400 truncate">
+                            {selectedWalletUser.email}
+                          </div>
+                        )}
                       </div>
                     </div>
-                    <span className={`px-2 py-0.5 rounded-md border text-[9px] font-bold uppercase shrink-0 ${STATUS_BADGE_MAP[u.accountStatus]}`}>
-                      {u.accountStatus}
-                    </span>
-                  </div>
-
-                  {u.statusReason && (
-                    <div className="text-[10px] text-amber-700 dark:text-amber-300 bg-amber-500/10 px-2.5 py-1 rounded-lg">
-                      Reason: {u.statusReason}
+                    <div className="text-right shrink-0">
+                      <div className="text-[9px] text-slate-500 dark:text-zinc-400">Current Balance</div>
+                      <div className="text-sm font-display font-black font-mono-num text-amber-600 dark:text-[#FFE07D]">
+                        {selectedWalletUser.coins.toLocaleString()}
+                      </div>
                     </div>
-                  )}
-
-                  <div className="flex items-center gap-2 pt-1">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEditingUser(u);
-                        setEditUserForm({
-                          name: u.name,
-                          handle: u.handle,
-                          bio: u.bio || '',
-                          city: u.city || '',
-                          countryCode: u.countryCode || 'US',
-                          verified: u.verified,
-                          adminNotes: u.adminNotes || '',
-                        });
-                      }}
-                      className="flex-1 py-1.5 rounded-xl vm-gloss-dark-btn text-[11px] font-bold inline-flex items-center justify-center gap-1"
-                    >
-                      <Edit3 className="w-3 h-3" /> Edit Profile
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setModeratingUser(u);
-                        setModForm({
-                          status: u.accountStatus === 'active' ? 'suspended' : 'active',
-                          reason: u.statusReason || '',
-                          durationHours: '24',
-                        });
-                      }}
-                      className="flex-1 py-1.5 rounded-xl vm-gloss-red text-[11px] font-bold text-white"
-                    >
-                      Moderate Status
-                    </button>
                   </div>
+                )}
+
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    disabled={walletSubmitting}
+                    onClick={() => {
+                      setWalletMode('add');
+                      setWalletIdempKey(null);
+                    }}
+                    className={`h-9 rounded-xl text-xs font-bold ${
+                      walletMode === 'add' ? 'vm-gloss-gold' : 'vm-gloss-dark-btn'
+                    }`}
+                  >
+                    + Add Coins
+                  </button>
+                  <button
+                    type="button"
+                    disabled={walletSubmitting}
+                    onClick={() => {
+                      setWalletMode('deduct');
+                      setWalletIdempKey(null);
+                    }}
+                    className={`h-9 rounded-xl text-xs font-bold ${
+                      walletMode === 'deduct' ? 'vm-gloss-red text-white' : 'vm-gloss-dark-btn'
+                    }`}
+                  >
+                    - Deduct Coins
+                  </button>
                 </div>
-              ))}
-              {users.length === 0 && (
-                <div className="vm-card rounded-2xl p-4 text-center text-xs text-slate-500 dark:text-zinc-400">
-                  No users matched the current filter.
+
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    type="number"
+                    min={1}
+                    max={100000000}
+                    disabled={walletSubmitting}
+                    value={walletAmount}
+                    onChange={(e) => {
+                      setWalletAmount(e.target.value);
+                      setWalletIdempKey(null);
+                    }}
+                    placeholder="Coin amount"
+                    className="h-9 px-3 rounded-xl vm-input text-xs font-mono-num"
+                  />
+                  <input
+                    type="text"
+                    disabled={walletSubmitting}
+                    value={walletReason}
+                    onChange={(e) => {
+                      setWalletReason(e.target.value);
+                      setWalletIdempKey(null);
+                    }}
+                    placeholder="Mandatory reason (min 3 chars)"
+                    className="h-9 px-3 rounded-xl vm-input text-xs"
+                  />
                 </div>
-              )}
-            </div>
-          </div>
-        )}
 
-        {/* SECTION C: COINS & WALLET */}
-        {activeTab === 'wallet' && (
-          <div className="space-y-3">
-            <form onSubmit={handleWalletAdjust} className="vm-card rounded-2xl p-3.5 space-y-2.5">
-              <div className="text-xs font-bold text-slate-900 dark:text-white">
-                Add / Deduct User Coins (Idempotent Ledger)
-              </div>
-
-              <div>
-                <label className="block text-[10px] text-slate-500 dark:text-zinc-400 mb-1">Target User</label>
-                <select
-                  value={walletUserId}
-                  onChange={(e) => setWalletUserId(e.target.value)}
-                  className="w-full h-9 px-2.5 rounded-xl vm-input text-xs"
-                >
-                  {users.map((u) => (
-                    <option key={u.id} value={u.id}>
-                      {u.name} ({u.id}) — {u.coins.toLocaleString()} coins
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2">
                 <button
-                  type="button"
-                  onClick={() => setWalletMode('add')}
-                  className={`h-9 rounded-xl text-xs font-bold ${
-                    walletMode === 'add' ? 'vm-gloss-gold' : 'vm-gloss-dark-btn'
-                  }`}
+                  type="submit"
+                  disabled={walletSubmitting || !selectedWalletUser}
+                  className="w-full h-10 rounded-xl vm-gloss-red text-xs font-bold text-white disabled:opacity-50"
                 >
-                  + Add Coins
+                  {walletSubmitting
+                    ? 'Processing Transfer...'
+                    : walletMode === 'add'
+                    ? 'Review & Add Coins'
+                    : 'Review & Deduct Coins'}
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setWalletMode('deduct')}
-                  className={`h-9 rounded-xl text-xs font-bold ${
-                    walletMode === 'deduct' ? 'vm-gloss-red text-white' : 'vm-gloss-dark-btn'
-                  }`}
-                >
-                  - Deduct Coins
-                </button>
-              </div>
+              </form>
 
-              <div className="grid grid-cols-2 gap-2">
-                <input
-                  type="number"
-                  min={1}
-                  value={walletAmount}
-                  onChange={(e) => setWalletAmount(e.target.value)}
-                  placeholder="Coin amount"
-                  className="h-9 px-3 rounded-xl vm-input text-xs font-mono-num"
-                />
-                <input
-                  type="text"
-                  value={walletReason}
-                  onChange={(e) => setWalletReason(e.target.value)}
-                  placeholder="Mandatory reason..."
-                  className="h-9 px-3 rounded-xl vm-input text-xs"
-                />
-              </div>
+              <div className="vm-card rounded-2xl p-3 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-xs font-bold text-slate-900 dark:text-white">
+                    Transaction History ({filteredTxs.length})
+                  </div>
+                  <input
+                    type="text"
+                    value={walletTxSearch}
+                    onChange={(e) => setWalletTxSearch(e.target.value)}
+                    placeholder="Filter TX, UID, reason..."
+                    className="h-7 w-40 px-2 rounded-lg vm-input text-[10px]"
+                  />
+                </div>
 
-              <button
-                type="submit"
-                className="w-full h-10 rounded-xl vm-gloss-red text-xs font-bold text-white"
-              >
-                {walletMode === 'add' ? 'Credit Coins Now' : 'Deduct Coins Now'}
-              </button>
-            </form>
+                {walletTxError && (
+                  <div className="p-2.5 rounded-xl border border-red-500/40 bg-red-500/10 text-[10px] text-red-600 dark:text-red-300">
+                    {walletTxError}
+                  </div>
+                )}
 
-            <div className="vm-card rounded-2xl p-3 space-y-2">
-              <div className="text-xs font-bold text-slate-900 dark:text-white">Recent Wallet Ledger</div>
-              {walletTxs.length === 0 ? (
-                <p className="text-[11px] text-slate-500 dark:text-zinc-400">No admin wallet adjustments yet.</p>
-              ) : (
-                <div className="space-y-1.5">
-                  {walletTxs.slice(0, 20).map((tx) => (
-                    <div key={tx.id} className="p-2 rounded-xl bg-black/5 dark:bg-white/5 flex items-center justify-between gap-2 text-[11px]">
-                      <div className="min-w-0">
-                        <div className="font-bold text-slate-900 dark:text-white truncate">
-                          {tx.targetName} · {tx.reason}
+                {filteredTxs.length === 0 ? (
+                  <p className="text-[11px] text-slate-500 dark:text-zinc-400">
+                    No admin wallet adjustments recorded yet.
+                  </p>
+                ) : (
+                  <div className="space-y-1.5">
+                    {filteredTxs.slice(0, 50).map((tx) => (
+                      <div
+                        key={tx.id}
+                        className="p-2.5 rounded-xl bg-black/5 dark:bg-white/5 space-y-1 text-[10px]"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="font-bold text-slate-900 dark:text-white truncate">
+                            {tx.targetName} · {tx.reason}
+                          </div>
+                          <span
+                            className={`font-bold font-mono-num shrink-0 ${
+                              tx.mode === 'add'
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-red-500'
+                            }`}
+                          >
+                            {tx.mode === 'add'
+                              ? `+${tx.amount.toLocaleString()}`
+                              : `-${tx.amount.toLocaleString()}`}
+                          </span>
                         </div>
-                        <div className="text-[9px] text-slate-500 dark:text-zinc-400">
-                          Bal: {tx.balanceBefore.toLocaleString()} → {tx.balanceAfter.toLocaleString()}
+                        <div className="text-[9px] font-mono-num text-slate-500 dark:text-zinc-400 flex flex-wrap gap-x-2 gap-y-0.5">
+                          <span>TX: {tx.id}</span>
+                          <span>Target: {tx.userId}</span>
+                          <span>
+                            Bal: {tx.balanceBefore.toLocaleString()} → {tx.balanceAfter.toLocaleString()}
+                          </span>
+                        </div>
+                        <div className="text-[9px] text-slate-400 flex items-center justify-between gap-2">
+                          <span className="truncate">
+                            By: {tx.adminEmail}
+                            {tx.adminUid ? ` (${tx.adminUid.slice(0, 10)})` : ''}
+                          </span>
+                          <span className="shrink-0">
+                            {new Date(tx.createdAt).toLocaleString()}
+                          </span>
                         </div>
                       </div>
-                      <span className={`font-bold font-mono-num shrink-0 ${tx.mode === 'add' ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-500'}`}>
-                        {tx.mode === 'add' ? `+${tx.amount.toLocaleString()}` : `-${tx.amount.toLocaleString()}`}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              )}
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
 
         {/* SECTION D: VIP & LEVELS */}
         {activeTab === 'vip' && (
@@ -2002,7 +2505,7 @@ export const AdminPanelScreen: React.FC<AdminPanelScreenProps> = ({
                 {confirmState.title}
               </h3>
             </div>
-            <p className="text-xs text-slate-600 dark:text-zinc-300">{confirmState.message}</p>
+            <p className="text-xs text-slate-600 dark:text-zinc-300 whitespace-pre-line">{confirmState.message}</p>
             <div className="flex gap-2">
               <button
                 type="button"

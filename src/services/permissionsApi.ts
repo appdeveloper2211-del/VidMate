@@ -1345,17 +1345,43 @@ export async function fetchAdminDashboardApi(): Promise<{
 
 export async function fetchAdminUsersApi(
   q = '',
-  status = 'all'
-): Promise<{ ok: boolean; error?: string; users: AdminUserRecord[]; total: number }> {
-  const res = await authFetch(
-    `/api/admin/users?q=${encodeURIComponent(q)}&status=${encodeURIComponent(status)}`
-  );
-  const json = (await safeParseJson<{ users?: AdminUserRecord[]; total?: number; error?: string }>(res)) || {};
+  status = 'all',
+  page = 1,
+  limit = 50
+): Promise<{
+  ok: boolean;
+  status?: number;
+  error?: string;
+  users: AdminUserRecord[];
+  total: number;
+  page: number;
+  limit: number;
+  totalPages: number;
+}> {
+  const qs = new URLSearchParams();
+  if (q) qs.set('q', q);
+  if (status) qs.set('status', status);
+  qs.set('page', String(page));
+  qs.set('limit', String(limit));
+  const res = await authFetch(`/api/admin/users?${qs.toString()}`);
+  const json =
+    (await safeParseJson<{
+      users?: AdminUserRecord[];
+      total?: number;
+      page?: number;
+      limit?: number;
+      totalPages?: number;
+      error?: string;
+    }>(res)) || {};
   return {
     ok: res.ok,
-    error: json.error,
+    status: res.status,
+    error: json.error || (!res.ok ? `Request failed (HTTP ${res.status})` : undefined),
     users: Array.isArray(json.users) ? json.users : [],
     total: Number(json.total || 0),
+    page: Number(json.page || page),
+    limit: Number(json.limit || limit),
+    totalPages: Math.max(1, Number(json.totalPages || 1)),
   };
 }
 
@@ -1399,7 +1425,16 @@ export async function adjustAdminWalletApi(params: {
   amount: number;
   reason: string;
   idempotencyKey: string;
-}): Promise<{ ok: boolean; error?: string; coins?: number; transaction?: AdminWalletTransaction }> {
+  createIfMissing?: boolean;
+  targetName?: string;
+  targetEmail?: string;
+}): Promise<{
+  ok: boolean;
+  error?: string;
+  coins?: number;
+  duplicate?: boolean;
+  transaction?: AdminWalletTransaction;
+}> {
   const res = await authFetch('/api/admin/wallet/adjust', {
     method: 'POST',
     headers: {
@@ -1411,16 +1446,38 @@ export async function adjustAdminWalletApi(params: {
   const json = (await safeParseJson<{
     error?: string;
     coins?: number;
+    duplicate?: boolean;
     transaction?: AdminWalletTransaction;
   }>(res)) || {};
-  return { ok: res.ok, error: json.error, coins: json.coins, transaction: json.transaction };
+  return {
+    ok: res.ok,
+    error: json.error || (!res.ok ? `Request failed (HTTP ${res.status})` : undefined),
+    coins: json.coins,
+    duplicate: Boolean(json.duplicate),
+    transaction: json.transaction,
+  };
 }
 
-export async function fetchAdminWalletTransactionsApi(): Promise<AdminWalletTransaction[]> {
-  const res = await authFetch('/api/admin/wallet/transactions');
-  if (!res.ok) return [];
-  const json = (await safeParseJson<{ transactions?: AdminWalletTransaction[] }>(res)) || {};
-  return Array.isArray(json.transactions) ? json.transactions : [];
+export async function fetchAdminWalletTransactionsApi(
+  userId = '',
+  limit = 150
+): Promise<{ ok: boolean; error?: string; transactions: AdminWalletTransaction[]; total: number }> {
+  const qs = new URLSearchParams();
+  if (userId.trim()) qs.set('userId', userId.trim());
+  qs.set('limit', String(limit));
+  const res = await authFetch(`/api/admin/wallet/transactions?${qs.toString()}`);
+  const json =
+    (await safeParseJson<{
+      transactions?: AdminWalletTransaction[];
+      total?: number;
+      error?: string;
+    }>(res)) || {};
+  return {
+    ok: res.ok,
+    error: json.error || (!res.ok ? `Failed to load transactions (HTTP ${res.status})` : undefined),
+    transactions: Array.isArray(json.transactions) ? json.transactions : [],
+    total: Number(json.total || 0),
+  };
 }
 
 export async function updateAdminVipLevelApi(
@@ -1805,6 +1862,50 @@ export async function fetchGenCAgenciesDirectoryApi(params: {
   if (!res.ok) return [];
   const json = (await safeParseJson<{ agencies?: GenCAgencyRecord[] }>(res)) || {};
   return Array.isArray(json.agencies) ? json.agencies : [];
+}
+
+export async function fetchPublicAgenciesDirectoryApi(params: {
+  q?: string;
+  region?: string;
+} = {}): Promise<{
+  ok: boolean;
+  error?: string;
+  agencies: GenCAgencyRecord[];
+  total: number;
+}> {
+  const qs = new URLSearchParams();
+  qs.set('status', 'active');
+  if (params.q?.trim()) qs.set('q', params.q.trim());
+  if (params.region && params.region !== 'all') qs.set('region', params.region);
+  try {
+    // Public directory intentionally omits bearer auth so private representative contact is never exposed here
+    const res = await fetch(apiUrl(`/api/genc/agencies?${qs.toString()}`));
+    const json =
+      (await safeParseJson<{ agencies?: GenCAgencyRecord[]; total?: number; error?: string }>(res)) || {};
+    if (!res.ok) {
+      return {
+        ok: false,
+        error: json.error || `Unable to load agencies (${res.status})`,
+        agencies: [],
+        total: 0,
+      };
+    }
+    const list = Array.isArray(json.agencies)
+      ? json.agencies.filter((a) => a.status === 'active')
+      : [];
+    return {
+      ok: true,
+      agencies: list,
+      total: typeof json.total === 'number' ? json.total : list.length,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Network error loading agencies',
+      agencies: [],
+      total: 0,
+    };
+  }
 }
 
 export async function fetchGenCDashboardApi(): Promise<{

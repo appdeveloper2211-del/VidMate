@@ -792,3 +792,96 @@ export function subscribeActiveRoomsFirestore(
     return () => {};
   }
 }
+
+export interface FirestoreRegisteredUserRecord {
+  uid: string;
+  name: string;
+  handle: string;
+  avatar: string;
+  coverId: string;
+  countryCode: string;
+  vipLevel: number;
+  level: number;
+  followersCount: number;
+  followingCount: number;
+  verified: boolean;
+  email?: string;
+  city?: string;
+  coins?: number;
+  updatedAt: string;
+}
+
+export async function fetchRegisteredUsersFromFirestore(
+  maxUsers = 200
+): Promise<{ ok: boolean; users: FirestoreRegisteredUserRecord[]; error?: string }> {
+  if (!auth.currentUser) {
+    return { ok: false, users: [], error: 'Not signed in to Firebase.' };
+  }
+  try {
+    const safeLimit = Math.max(1, Math.min(200, Math.floor(maxUsers)));
+    const q = query(collection(db, 'users'), limit(safeLimit));
+    const snap = await getDocs(q);
+    const toIso = (v: unknown): string => {
+      if (typeof v === 'string' && v) return v;
+      if (
+        v &&
+        typeof v === 'object' &&
+        'toDate' in v &&
+        typeof (v as { toDate: () => Date }).toDate === 'function'
+      ) {
+        return (v as { toDate: () => Date }).toDate().toISOString();
+      }
+      return '';
+    };
+    const users: FirestoreRegisteredUserRecord[] = snap.docs.map((d) => {
+      const data = d.data();
+      const uid = String(data.uid || d.id);
+      const name = String(data.displayName || 'VidMate User');
+      const handle = String(data.handle || `@${uid.slice(0, 8)}`);
+      return {
+        uid,
+        name,
+        handle,
+        avatar: typeof data.avatarUrl === 'string' ? data.avatarUrl : '',
+        coverId: typeof data.coverId === 'string' ? data.coverId : 'royal-red-gold',
+        countryCode: typeof data.countryCode === 'string' ? data.countryCode : 'US',
+        vipLevel: typeof data.vipLevel === 'number' ? data.vipLevel : 0,
+        level: typeof data.level === 'number' ? data.level : 0,
+        followersCount: typeof data.followersCount === 'number' ? data.followersCount : 0,
+        followingCount: typeof data.followingCount === 'number' ? data.followingCount : 0,
+        verified: Boolean(data.verified),
+        updatedAt: toIso(data.updatedAt),
+      };
+    });
+    return { ok: true, users };
+  } catch (err) {
+    try {
+      handleFirestoreError(err, OperationType.LIST, 'users');
+    } catch (wrapped) {
+      return {
+        ok: false,
+        users: [],
+        error: wrapped instanceof Error ? wrapped.message : 'Firestore users read failed',
+      };
+    }
+    return { ok: false, users: [], error: 'Firestore users read failed' };
+  }
+}
+
+export async function fetchAdminUserDetailFromFirestore(
+  uid: string
+): Promise<{ email?: string; city?: string; coins?: number }> {
+  if (!uid || !auth.currentUser) return {};
+  const [privSnap, walletSnap] = await Promise.all([
+    getDoc(doc(db, 'users', uid, 'private', 'settings')).catch(() => null),
+    getDoc(doc(db, 'wallets', uid)).catch(() => null),
+  ]);
+  const priv = privSnap && privSnap.exists() ? privSnap.data() : {};
+  const wal = walletSnap && walletSnap.exists() ? walletSnap.data() : {};
+  return {
+    email: typeof priv.email === 'string' && priv.email.trim() ? priv.email.trim() : undefined,
+    city: typeof priv.city === 'string' && priv.city.trim() ? priv.city.trim() : undefined,
+    coins: typeof wal.coins === 'number' ? Math.max(0, Math.floor(wal.coins)) : undefined,
+  };
+}
+

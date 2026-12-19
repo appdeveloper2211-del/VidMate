@@ -114,6 +114,7 @@ export interface AdminUserRecord {
     adminEmail: string;
     timestamp: string;
   }>;
+  source?: 'backend' | 'firestore' | 'merged';
   updatedAt: string;
 }
 
@@ -127,6 +128,7 @@ export interface AdminWalletTransaction {
   balanceAfter: number;
   reason: string;
   idempotencyKey?: string;
+  adminUid?: string;
   adminEmail: string;
   createdAt: string;
 }

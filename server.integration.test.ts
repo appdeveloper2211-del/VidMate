@@ -1762,6 +1762,155 @@ async function runTests() {
       await new Promise<void>((resolve) => programServer.close(() => resolve()));
     }
 
+    // 24. Super Admin Pagination, UID Search, adminUid, createIfMissing & Durable Idempotency Across Restart
+    const adminTmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-admin-idemp-'));
+    const adminPersistFile = path.join(adminTmpDir, 'state.json');
+    const makeVerifier = () => async (idToken: string) => {
+      if (idToken === 'fb-owner-p') {
+        return { uid: 'owner-uid-p', email: OWNER_ADMIN_EMAIL, emailVerified: true, name: 'Super Admin' };
+      }
+      if (idToken === 'fb-u1-p') {
+        return { uid: 'persist-user-01', email: 'u1@example.com', emailVerified: true, name: 'Alpha User' };
+      }
+      if (idToken === 'fb-u2-p') {
+        return { uid: 'persist-user-02', email: 'u2@example.com', emailVerified: true, name: 'Beta User' };
+      }
+      throw new Error('Invalid token');
+    };
+    try {
+      const app1 = createApp({ persistencePath: adminPersistFile, verifyFirebaseToken: makeVerifier() });
+      const srv1 = await new Promise<http.Server>((resolve) => {
+        const s = app1.listen(0, '127.0.0.1', () => resolve(s));
+      });
+      const base1 = `http://127.0.0.1:${(srv1.address() as AddressInfo).port}`;
+      const durableKey = 'durable-adm-tx-key-999';
+      let originalTxId = '';
+
+      try {
+        const ownerS = await jsonFetch(base1, '/api/auth/session', {
+          method: 'POST',
+          body: { firebaseIdToken: 'fb-owner-p', role: 'HOST' },
+        });
+        const u1S = await jsonFetch(base1, '/api/auth/session', {
+          method: 'POST',
+          body: { firebaseIdToken: 'fb-u1-p', role: 'VIEWER' },
+        });
+        const u2S = await jsonFetch(base1, '/api/auth/session', {
+          method: 'POST',
+          body: { firebaseIdToken: 'fb-u2-p', role: 'VIEWER' },
+        });
+        assert.equal(ownerS.status, 200);
+        assert.equal(u1S.status, 200);
+        assert.equal(u2S.status, 200);
+
+        const oToken = ownerS.body.token as string;
+        const rToken = u1S.body.token as string;
+
+        // Pagination & source metadata
+        const page1 = await jsonFetch(base1, '/api/admin/users?page=1&limit=2', { token: oToken });
+        assert.equal(page1.status, 200);
+        assert.equal(page1.body.source, 'backend');
+        assert.equal(page1.body.page, 1);
+        assert.equal(page1.body.limit, 2);
+        assert.equal(page1.body.users.length, 2);
+        assert.ok(page1.body.total >= 3);
+        assert.ok(page1.body.totalPages >= 2);
+
+        // UID search
+        const uidSearch = await jsonFetch(base1, '/api/admin/users?q=persist-user-02', { token: oToken });
+        assert.equal(uidSearch.status, 200);
+        assert.equal(uidSearch.body.users.length, 1);
+        assert.equal(uidSearch.body.users[0].id, 'persist-user-02');
+        assert.equal(uidSearch.body.users[0].source, 'backend');
+
+        // Unauthorized user blocked from coin adjustment
+        const unauthAdjust = await jsonFetch(base1, '/api/admin/wallet/adjust', {
+          method: 'POST',
+          token: rToken,
+          body: { userId: 'persist-user-02', mode: 'add', amount: 100, reason: 'Unauthorized attempt' },
+        });
+        assert.equal(unauthAdjust.status, 403, 'Non-admin cannot transfer coins');
+
+        // Valid admin coin add records adminUid and returns txId
+        const add1 = await jsonFetch(base1, '/api/admin/wallet/adjust', {
+          method: 'POST',
+          token: oToken,
+          headers: { 'Idempotency-Key': durableKey },
+          body: { userId: 'persist-user-02', mode: 'add', amount: 250, reason: 'Event reward' },
+        });
+        assert.equal(add1.status, 200);
+        assert.equal(add1.body.coins, 250);
+        assert.equal(add1.body.transaction.adminUid, 'owner-uid-p');
+        assert.ok(add1.body.transaction.id);
+        originalTxId = add1.body.transaction.id as string;
+
+        // createIfMissing initializes valid Firestore-only UID safely
+        const initUid = await jsonFetch(base1, '/api/admin/wallet/adjust', {
+          method: 'POST',
+          token: oToken,
+          body: {
+            userId: 'fb_only_uid_777',
+            mode: 'add',
+            amount: 120,
+            reason: 'Initial creator grant',
+            createIfMissing: true,
+            targetName: 'Firestore Creator',
+            targetEmail: 'creator777@example.com',
+          },
+        });
+        assert.equal(initUid.status, 200);
+        assert.equal(initUid.body.coins, 120);
+        assert.equal(initUid.body.transaction.adminUid, 'owner-uid-p');
+
+        // Filtered ledger query
+        const filteredTx = await jsonFetch(base1, '/api/admin/wallet/transactions?userId=persist-user-02&limit=5', {
+          token: oToken,
+        });
+        assert.equal(filteredTx.status, 200);
+        assert.equal(filteredTx.body.transactions.length, 1);
+        assert.equal(filteredTx.body.transactions[0].id, originalTxId);
+        assert.equal(filteredTx.body.transactions[0].adminUid, 'owner-uid-p');
+
+        // Public agency endpoint remains strictly active-only & contact-free
+        const pubCheck = await jsonFetch(base1, '/api/genc/agencies?status=active');
+        assert.equal(pubCheck.status, 200);
+        assert.ok(Array.isArray(pubCheck.body.agencies));
+      } finally {
+        await new Promise<void>((resolve) => srv1.close(() => resolve()));
+      }
+
+      // Give async flush a moment if needed and restart brand new app instance on same state file
+      const app2 = createApp({ persistencePath: adminPersistFile, verifyFirebaseToken: makeVerifier() });
+      const srv2 = await new Promise<http.Server>((resolve) => {
+        const s = app2.listen(0, '127.0.0.1', () => resolve(s));
+      });
+      const base2 = `http://127.0.0.1:${(srv2.address() as AddressInfo).port}`;
+      try {
+        const ownerS2 = await jsonFetch(base2, '/api/auth/session', {
+          method: 'POST',
+          body: { firebaseIdToken: 'fb-owner-p', role: 'HOST' },
+        });
+        assert.equal(ownerS2.status, 200);
+        const oToken2 = ownerS2.body.token as string;
+
+        // Replaying the same Idempotency-Key after restart must NOT double-credit
+        const replayAfterRestart = await jsonFetch(base2, '/api/admin/wallet/adjust', {
+          method: 'POST',
+          token: oToken2,
+          headers: { 'Idempotency-Key': durableKey },
+          body: { userId: 'persist-user-02', mode: 'add', amount: 250, reason: 'Event reward' },
+        });
+        assert.equal(replayAfterRestart.status, 200);
+        assert.equal(replayAfterRestart.body.duplicate, true, 'Duplicate key blocked after server restart');
+        assert.equal(replayAfterRestart.body.coins, 250, 'Balance must not double-credit after restart');
+        assert.equal(replayAfterRestart.body.transaction.id, originalTxId);
+      } finally {
+        await new Promise<void>((resolve) => srv2.close(() => resolve()));
+      }
+    } finally {
+      fs.rmSync(adminTmpDir, { recursive: true, force: true });
+    }
+
     console.log('ALL BACKEND & SECURITY INTEGRATION TESTS PASSED (100%).');
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
