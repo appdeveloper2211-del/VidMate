@@ -15,7 +15,6 @@ import {
   Flame,
   Video as VideoIcon,
   Upload,
-  Film,
   Gamepad2,
   Camera,
   Mic,
@@ -32,7 +31,12 @@ import {
 } from 'lucide-react';
 import { GenCAgencyRecord, ScreenId, UserProfile, VideoPost } from '../types';
 import { DEFAULT_AVATAR_SVG } from '../data/mockData';
-import { VerifiedBadge, CrownIcon } from '../components/VidMateBrand';
+import {
+  ALPHA_PARTY_LOGO_SMALL_URL,
+  ALPHA_PARTY_LOGO_URL,
+  VerifiedBadge,
+  CrownIcon,
+} from '../components/VidMateBrand';
 import {
   applyForGenCApi,
   fetchPublicAgenciesDirectoryApi,
@@ -201,17 +205,24 @@ export const HomeFeedScreen: React.FC<HomeFeedProps> = ({
   return (
     <div className="relative flex-1 bg-black overflow-hidden select-none flex flex-col">
       {/* Top Navigation Bar: Games | Following | For You | Trending | Agency + Search */}
-      <header className="relative z-20 flex items-center justify-between gap-1.5 px-2.5 pt-3 pb-2 bg-gradient-to-b from-black/80 via-black/45 to-transparent">
-        <button
-          type="button"
-          onClick={() => onNavigate('games')}
-          aria-label="Open Games"
-          className="px-2 py-1 rounded-full vm-gloss-dark-btn border-[#F5B82E]/50 text-[#FFE07D] text-[10px] font-bold flex items-center gap-1 hover:brightness-125 shrink-0"
-        >
-          <Gamepad2 className="w-3 h-3" />
-          <span>Games</span>
-        </button>
-        <div className="flex items-center justify-center gap-2.5 sm:gap-4 min-w-0">
+      <header className="relative z-20 flex items-center justify-between gap-1 px-2 pt-3 pb-2 bg-gradient-to-b from-black/80 via-black/45 to-transparent">
+        <div className="flex items-center gap-1 shrink-0">
+          <img
+            src={ALPHA_PARTY_LOGO_SMALL_URL}
+            alt="Alpha Party Live"
+            className="w-6 h-6 object-contain shrink-0 drop-shadow-[0_0_6px_rgba(232,121,249,0.55)]"
+          />
+          <button
+            type="button"
+            onClick={() => onNavigate('games')}
+            aria-label="Open Games"
+            className="px-1.5 py-1 rounded-full vm-gloss-dark-btn border-[#F5B82E]/50 text-[#FFE07D] text-[9.5px] font-bold flex items-center gap-0.5 hover:brightness-125 shrink-0"
+          >
+            <Gamepad2 className="w-2.5 h-2.5" />
+            <span>Games</span>
+          </button>
+        </div>
+        <div className="flex items-center justify-center gap-2 sm:gap-4 min-w-0">
           {(['Following', 'For You', 'Trending', 'Agency'] as const).map((tab) => {
             const isActive = activeTab === tab;
             return (
@@ -222,7 +233,7 @@ export const HomeFeedScreen: React.FC<HomeFeedProps> = ({
                   setActiveTab(tab);
                   setCurrentIndex(0);
                 }}
-                className={`relative pb-1 text-[11.5px] sm:text-[12.5px] font-semibold whitespace-nowrap transition-colors ${
+                className={`relative pb-1 text-[11px] sm:text-[12.5px] font-semibold whitespace-nowrap transition-colors ${
                   isActive ? 'text-white font-bold' : 'text-zinc-300/80 hover:text-white'
                 }`}
               >
@@ -446,9 +457,11 @@ export const HomeFeedScreen: React.FC<HomeFeedProps> = ({
         </div>
       ) : !video ? (
         <div className="flex-1 flex flex-col items-center justify-center px-6 text-center space-y-3">
-          <div className="w-16 h-16 rounded-full vm-card-gold flex items-center justify-center">
-            <Film className="w-8 h-8 text-[#FFE07D]" />
-          </div>
+          <img
+            src={ALPHA_PARTY_LOGO_URL}
+            alt="Alpha Party Live"
+            className="w-24 h-24 object-contain drop-shadow-[0_0_20px_rgba(217,70,239,0.5)]"
+          />
           <h2 className="text-base font-display font-bold text-white">
             No Videos Posted Yet
           </h2>
@@ -1164,7 +1177,7 @@ export const CreateVideoScreen: React.FC<CreateVideoProps> = ({
   const [videoPreviewUrl, setVideoPreviewUrl] = useState<string>('');
   const [posterPreviewUrl, setPosterPreviewUrl] = useState<string>(user.avatar || DEFAULT_AVATAR_SVG);
   const [caption, setCaption] = useState('');
-  const [hashtags, setHashtags] = useState('#VidMateLive');
+  const [hashtags, setHashtags] = useState('#AlphaPartyLive');
   const [sound, setSound] = useState('Original Sound');
   const [uploading, setUploading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -1380,7 +1393,7 @@ export const CreateVideoScreen: React.FC<CreateVideoProps> = ({
         const mime = recorder.mimeType || 'video/webm';
         const blob = new Blob(recordedChunksRef.current, { type: mime });
         if (blob.size > 0) {
-          const file = new File([blob], `vidmate-${Date.now()}.webm`, { type: mime });
+          const file = new File([blob], `alpha-party-${Date.now()}.webm`, { type: mime });
           setVideoFile(file);
           setVideoPreviewUrl(URL.createObjectURL(blob));
           stopCreateCamera();
@@ -1429,8 +1442,8 @@ export const CreateVideoScreen: React.FC<CreateVideoProps> = ({
         }
       }
       await onPublishVideo({
-        caption: caption.trim() || 'New VidMate Clip',
-        hashtags: hashtags.trim() || '#VidMateLive',
+        caption: caption.trim() || 'New Alpha Party Clip',
+        hashtags: hashtags.trim() || '#AlphaPartyLive',
         sound: sound.trim() || 'Original Sound',
         videoUrl: finalVideoUrl || undefined,
         poster: posterPreviewUrl || user.avatar || DEFAULT_AVATAR_SVG,
@@ -1665,7 +1678,7 @@ export const CreateVideoScreen: React.FC<CreateVideoProps> = ({
               type="text"
               value={hashtags}
               onChange={(e) => setHashtags(e.target.value)}
-              placeholder="#VidMateLive"
+              placeholder="#AlphaPartyLive"
               className="w-full h-9 rounded-xl vm-input px-3 text-xs text-zinc-300"
             />
             <input

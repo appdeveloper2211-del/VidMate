@@ -17,7 +17,6 @@ export type ScreenId =
   | 'vip'
   | 'settings'
   | 'games'
-  | 'admin'
   | 'cp'
   | 'genc';
 

@@ -365,7 +365,7 @@ async function runTests() {
     const postVid = await jsonFetch(baseUrl, '/api/videos', {
       method: 'POST',
       token: tokenA,
-      body: { caption: 'First real clip', hashtags: '#VidMateLive', poster: 'https://example.com/p.png' },
+      body: { caption: 'First real clip', hashtags: '#AlphaPartyLive', poster: 'https://example.com/p.png' },
     });
     assert.equal(postVid.status, 201);
     const vidId = postVid.body.video.id as string;
@@ -1124,7 +1124,7 @@ async function runTests() {
             uid: 'owner-uid-001',
             email: 'appdeveloper2211@gmail.com',
             emailVerified: true,
-            name: 'VidMate Owner',
+            name: 'Alpha Party Owner',
           };
         }
         if (idToken === 'fb-owner-unverified') {
@@ -1363,7 +1363,7 @@ async function runTests() {
       const broadcastRes = await jsonFetch(adminBase, '/api/admin/notifications/send', {
         method: 'POST',
         token: ownerToken,
-        body: { targetMode: 'all', title: 'Platform Notice', message: 'Welcome to upgraded VidMate LIVE!' },
+        body: { targetMode: 'all', title: 'Platform Notice', message: 'Welcome to upgraded Alpha Party Live!' },
       });
       assert.equal(broadcastRes.status, 201);
       assert.ok(broadcastRes.body.broadcast.sentCount >= 2);

@@ -1049,7 +1049,7 @@ export const RoomInteriorView: React.FC<RoomInteriorProps> = ({
           </button>
         </div>
 
-        <div className="scale-[0.38] -my-8 pointer-events-none">
+        <div className="pointer-events-none flex items-center justify-center">
           <VidMateLogo size="xs" showLiveBadge />
         </div>
 

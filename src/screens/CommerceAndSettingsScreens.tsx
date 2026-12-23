@@ -39,6 +39,7 @@ import {
   WalletTransaction,
 } from '../types';
 import {
+  ALPHA_PARTY_LOGO_SMALL_URL,
   CoinIcon,
   CoinStackIcon,
   CrownIcon,
@@ -733,10 +734,9 @@ export const VipScreen: React.FC<{
 };
 
 export const SettingsScreen: React.FC<{
-  canOpenAdmin?: boolean;
   onNavigate: (screen: ScreenId) => void;
   onLogout: () => void;
-}> = ({ canOpenAdmin = false, onNavigate, onLogout }) => {
+}> = ({ onNavigate, onLogout }) => {
   const { effectiveTheme, globalTheme, allowPersonalThemes, setPersonalTheme } = useTheme();
   const [activeItem, setActiveItem] = useState<string | null>(null);
   const [showThemePicker, setShowThemePicker] = useState(false);
@@ -761,7 +761,7 @@ export const SettingsScreen: React.FC<{
     { id: 'chat', label: 'Chat Settings', icon: MessageSquare },
     { id: 'general', label: 'General', icon: Sliders },
     { id: 'help', label: 'Help & Support', icon: HelpCircle },
-    { id: 'about', label: 'About VidMate', icon: Info },
+    { id: 'about', label: 'About Alpha Party Live', icon: Info },
   ];
 
   const notify = (msg: string) => {
@@ -825,27 +825,6 @@ export const SettingsScreen: React.FC<{
       </header>
 
       <div className="flex-1 overflow-y-auto px-4 pb-4 space-y-2.5 no-scrollbar">
-        {/* Small Owner-Only Super Admin Entry */}
-        {canOpenAdmin && (
-          <button
-            type="button"
-            onClick={() => onNavigate('admin')}
-            className="w-full vm-card-gold rounded-2xl px-4 py-3 flex items-center justify-between hover:brightness-110 transition-all"
-          >
-            <div className="flex items-center gap-3">
-              <div className="w-8 h-8 rounded-full vm-gloss-gold flex items-center justify-center shrink-0">
-                <Shield className="w-4 h-4" />
-              </div>
-              <div className="text-left">
-                <div className="text-[13px] font-bold text-slate-900 dark:text-white">Super Admin Console</div>
-                <div className="text-[10px] text-amber-700 dark:text-[#FFE07D]">
-                  Verified Owner Controls
-                </div>
-              </div>
-            </div>
-            <ChevronRight className="w-4 h-4 text-amber-600 dark:text-[#F5B82E]" />
-          </button>
-        )}
 
         {/* Separate CP Portal & GenC Agency Directory Entries */}
         <div className="grid grid-cols-2 gap-2">
@@ -935,6 +914,20 @@ export const SettingsScreen: React.FC<{
           <LogOut className="w-4 h-4" />
           <span>Sign Out</span>
         </button>
+
+        <div className="pt-4 pb-2 flex flex-col items-center gap-1.5 opacity-90">
+          <img
+            src={ALPHA_PARTY_LOGO_SMALL_URL}
+            alt="Alpha Party Live"
+            className="w-10 h-10 object-contain drop-shadow-[0_0_10px_rgba(217,70,239,0.45)]"
+          />
+          <div className="text-[11px] font-display font-bold tracking-wide text-slate-700 dark:text-zinc-300">
+            Alpha Party Live
+          </div>
+          <div className="text-[9px] font-semibold tracking-[0.22em] text-slate-500 dark:text-zinc-500">
+            ALPHA
+          </div>
+        </div>
       </div>
 
       {/* 10-Theme Picker Modal */}
@@ -1065,6 +1058,47 @@ export const SettingsScreen: React.FC<{
               </div>
             )}
 
+            {activeItem === 'About Alpha Party Live' ? (
+              <div className="vm-card rounded-2xl p-4 space-y-2 text-xs text-slate-600 dark:text-zinc-300">
+                <div className="flex items-center gap-3">
+                  <img
+                    src={ALPHA_PARTY_LOGO_SMALL_URL}
+                    alt="Alpha Party Live"
+                    className="w-16 h-16 object-contain shrink-0 drop-shadow-[0_0_12px_rgba(217,70,239,0.5)]"
+                  />
+                  <div className="space-y-1">
+                    <div className="text-sm font-display font-extrabold text-slate-900 dark:text-white">
+                      Alpha Party Live
+                    </div>
+                    <p className="text-[11px] leading-relaxed">
+                      Short Video, Live Streaming, Audio &amp; Party Rooms, Luxury Gifts, Store, Wallet &amp; VIP.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center justify-between pt-2 border-t vm-divider text-[11px]">
+                  <span className="text-slate-500 dark:text-zinc-400">Short Name</span>
+                  <span className="font-bold text-slate-900 dark:text-white">ALPHA</span>
+                </div>
+              </div>
+            ) : activeItem === 'Help & Support' ? (
+              <div className="vm-card rounded-2xl p-4 space-y-2 text-xs text-slate-600 dark:text-zinc-300">
+                <div className="flex items-center gap-3">
+                  <img
+                    src={ALPHA_PARTY_LOGO_SMALL_URL}
+                    alt="Alpha Party Live"
+                    className="w-16 h-16 object-contain shrink-0 drop-shadow-[0_0_12px_rgba(217,70,239,0.5)]"
+                  />
+                  <div className="space-y-1">
+                    <div className="text-sm font-display font-bold text-slate-900 dark:text-white">
+                      Alpha Party Live Support
+                    </div>
+                    <p className="text-[11px] leading-relaxed">
+                      For account, wallet, live room, agency, or safety assistance, use the in-app Report button or contact the Alpha Party Live support team.
+                    </p>
+                  </div>
+                </div>
+              </div>
+            ) : (
             <div className="space-y-3">
               {[
                 { key: 'twoFactor', label: 'Two-Factor Verification' },
@@ -1096,6 +1130,7 @@ export const SettingsScreen: React.FC<{
                 </div>
               ))}
             </div>
+            )}
 
             <button
               type="button"

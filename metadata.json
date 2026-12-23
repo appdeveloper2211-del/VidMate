@@ -1,6 +1,6 @@
 {
-  "name": "VidMate LIVE",
-  "description": "VidMate LIVE — Short Video, Live Streaming, Audio & Party Rooms, Luxury Gifts, Store, Wallet & VIP.",
+  "name": "Alpha Party Live",
+  "description": "Alpha Party Live — Short Video, Live Streaming, Audio & Party Rooms, Luxury Gifts, Store, Wallet & VIP.",
   "requestFramePermissions": ["camera", "microphone"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

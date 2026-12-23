@@ -140,7 +140,7 @@ export const RegisterScreen: React.FC<AuthProps> = ({ onNavigate, onAuthenticate
       const { user, verificationSent } = await registerWithEmailFirebase(
         contact,
         password,
-        name.trim() || 'VidMate Creator',
+        name.trim() || 'Alpha Party Creator',
         rememberMe
       );
       if (verificationSent) {
@@ -189,7 +189,7 @@ export const RegisterScreen: React.FC<AuthProps> = ({ onNavigate, onAuthenticate
           Create Your Account
         </h1>
         <p className="mt-1 text-xs text-zinc-400 text-center">
-          Join the VidMate community
+          Join the Alpha Party Live community
         </p>
       </div>
 
@@ -366,7 +366,7 @@ export const RegisterScreen: React.FC<AuthProps> = ({ onNavigate, onAuthenticate
               required
               value={contact}
               onChange={(e) => setContact(e.target.value)}
-              placeholder="email@vidmatelive.com"
+              placeholder="email@alphapartylive.com"
               className="w-full h-11 rounded-full vm-input px-4 text-sm text-white placeholder:text-zinc-500"
             />
             <input

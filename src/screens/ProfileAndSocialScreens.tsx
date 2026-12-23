@@ -64,6 +64,7 @@ import {
   STORE_GIFTS,
 } from '../data/mockData';
 import {
+  ALPHA_PARTY_LOGO_SMALL_URL,
   CrownIcon,
   GiftArtwork,
   PhoenixWingsCover,
@@ -97,7 +98,6 @@ const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
 interface ProfileProps {
   user: UserProfile;
   viewingUserId?: string | null;
-  canOpenAdmin?: boolean;
   videos: VideoPost[];
   coins: number;
   onUpdateProfile: (updates: Partial<UserProfile>) => void;
@@ -117,7 +117,6 @@ const COUNTRY_OPTIONS = [
 export const ProfileScreen: React.FC<ProfileProps> = ({
   user,
   viewingUserId,
-  canOpenAdmin = false,
   videos,
   coins,
   onUpdateProfile,
@@ -442,33 +441,29 @@ export const ProfileScreen: React.FC<ProfileProps> = ({
     <div className="relative flex-1 flex flex-col vm-bg-app overflow-y-auto no-scrollbar">
       {/* Top Bar */}
       <header className="relative z-20 px-4 pt-3 flex items-center justify-between">
-        <button
-          type="button"
-          onClick={() => {
-            if (!isOwnProfile && onBackToOwnProfile) {
-              onBackToOwnProfile();
-            } else {
-              onNavigate('home');
-            }
-          }}
-          aria-label="Back"
-          className="w-8 h-8 rounded-full bg-black/45 flex items-center justify-center text-white"
-        >
-          <ArrowLeft className="w-5 h-5" />
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              if (!isOwnProfile && onBackToOwnProfile) {
+                onBackToOwnProfile();
+              } else {
+                onNavigate('home');
+              }
+            }}
+            aria-label="Back"
+            className="w-8 h-8 rounded-full bg-black/45 flex items-center justify-center text-white"
+          >
+            <ArrowLeft className="w-5 h-5" />
+          </button>
+          <img
+            src={ALPHA_PARTY_LOGO_SMALL_URL}
+            alt="Alpha Party Live"
+            className="w-7 h-7 object-contain drop-shadow-[0_0_6px_rgba(232,121,249,0.5)]"
+          />
+        </div>
 
         <div className="flex items-center gap-1.5">
-          {isOwnProfile && canOpenAdmin && (
-            <button
-              type="button"
-              onClick={() => onNavigate('admin')}
-              aria-label="Super Admin"
-              title="Super Admin Console"
-              className="w-8 h-8 rounded-full bg-black/55 border border-[#F5B82E]/70 flex items-center justify-center text-[#FFE07D] hover:brightness-125"
-            >
-              <Shield className="w-4 h-4" />
-            </button>
-          )}
           {isOwnProfile && (
             <button
               type="button"

@@ -392,7 +392,7 @@ export async function fetchRecentVideosFromFirestore(): Promise<VideoPost[]> {
         poster: String(data.thumbnailUrl || ''),
         videoUrl: data.videoUrl ? String(data.videoUrl) : undefined,
         caption: String(data.caption || ''),
-        hashtags: String(data.hashtags || '#VidMateLive'),
+        hashtags: String(data.hashtags || '#AlphaPartyLive'),
         likes: Number(data.likesCount || 0),
         likesDisplay: String(data.likesCount || 0),
         commentsDisplay: '0',
@@ -836,7 +836,7 @@ export async function fetchRegisteredUsersFromFirestore(
     const users: FirestoreRegisteredUserRecord[] = snap.docs.map((d) => {
       const data = d.data();
       const uid = String(data.uid || d.id);
-      const name = String(data.displayName || 'VidMate User');
+      const name = String(data.displayName || 'Alpha Party User');
       const handle = String(data.handle || `@${uid.slice(0, 8)}`);
       return {
         uid,

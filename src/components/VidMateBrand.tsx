@@ -95,146 +95,41 @@ export const SilkBackdrop: React.FC<{ variant?: 'splash' | 'auth' | 'banner' }> 
   </div>
 );
 
+export const ALPHA_PARTY_LOGO_URL = '/icons/alpha-party-live-transparent.png';
+export const ALPHA_PARTY_LOGO_SMALL_URL = '/icons/alpha-party-live-logo-256.png';
+
 export const VidMateLogo: React.FC<{
   size?: 'xs' | 'sm' | 'md' | 'lg';
   showLiveBadge?: boolean;
-}> = ({ size = 'lg', showLiveBadge = true }) => {
-  const scaleMap = {
-    xs: 'scale-[0.58]',
-    sm: 'scale-[0.72]',
-    md: 'scale-[0.86]',
-    lg: 'scale-100',
-  };
+}> = ({ size = 'lg' }) => {
+  const sizeClass = {
+    xs: 'w-10 h-10',
+    sm: 'w-20 h-20',
+    md: 'w-32 h-32',
+    lg: 'w-48 h-48',
+  }[size];
+  const src = size === 'xs' || size === 'sm' ? ALPHA_PARTY_LOGO_SMALL_URL : ALPHA_PARTY_LOGO_URL;
 
   return (
-    <div className={`inline-flex flex-col items-center select-none ${scaleMap[size]} origin-center`}>
-      {/* Crown + 3D Silver V + Red Play Triangle + Orbital Swoosh */}
-      <div className="relative w-32 h-28 flex items-center justify-center">
-        <svg viewBox="0 0 180 156" className="w-full h-full drop-shadow-[0_0_22px_rgba(229,9,20,0.68)]">
-          <defs>
-            <linearGradient id="vmGoldCrown" x1="0%" y1="0%" x2="100%" y2="100%">
-              <stop offset="0%" stopColor="#FFF0A8" />
-              <stop offset="38%" stopColor="#F8C23A" />
-              <stop offset="72%" stopColor="#D68810" />
-              <stop offset="100%" stopColor="#8C4F00" />
-            </linearGradient>
-            <linearGradient id="vmSilverLeft" x1="0%" y1="0%" x2="100%" y2="100%">
-              <stop offset="0%" stopColor="#FFFFFF" />
-              <stop offset="45%" stopColor="#CFD5DF" />
-              <stop offset="100%" stopColor="#5E6673" />
-            </linearGradient>
-            <linearGradient id="vmSilverRight" x1="100%" y1="0%" x2="0%" y2="100%">
-              <stop offset="0%" stopColor="#FFFFFF" />
-              <stop offset="50%" stopColor="#AEB6C4" />
-              <stop offset="100%" stopColor="#434A54" />
-            </linearGradient>
-            <linearGradient id="vmRedPlay" x1="0%" y1="0%" x2="100%" y2="100%">
-              <stop offset="0%" stopColor="#FF5263" />
-              <stop offset="50%" stopColor="#E50914" />
-              <stop offset="100%" stopColor="#7C0209" />
-            </linearGradient>
-            <linearGradient id="vmSwoosh" x1="0%" y1="50%" x2="100%" y2="50%">
-              <stop offset="0%" stopColor="#FF6B78" stopOpacity="0" />
-              <stop offset="35%" stopColor="#FF2032" />
-              <stop offset="70%" stopColor="#FFD27D" />
-              <stop offset="100%" stopColor="#FF2032" stopOpacity="0" />
-            </linearGradient>
-          </defs>
-
-          {/* Royal Gold Crown */}
-          <g transform="translate(46, 4)">
-            <path
-              d="M 10 34 L 2 12 L 24 22 L 44 4 L 64 22 L 86 12 L 78 34 Z"
-              fill="url(#vmGoldCrown)"
-              stroke="#FFE79E"
-              strokeWidth="1.2"
-            />
-            <rect x="11" y="34" width="66" height="6" rx="2.5" fill="url(#vmGoldCrown)" stroke="#FFE79E" strokeWidth="0.9" />
-            <circle cx="2" cy="11" r="3" fill="#FFD966" />
-            <circle cx="44" cy="3" r="3.6" fill="#FFE680" />
-            <circle cx="86" cy="11" r="3" fill="#FFD966" />
-            <circle cx="44" cy="23" r="3.5" fill="#E50914" stroke="#FFE79E" strokeWidth="0.9" />
-            <circle cx="26" cy="27" r="2.2" fill="#10B981" />
-            <circle cx="62" cy="27" r="2.2" fill="#10B981" />
-          </g>
-
-          {/* Red Glowing Back Aura */}
-          <ellipse cx="90" cy="92" rx="46" ry="38" fill="#E50914" opacity="0.24" />
-
-          {/* Metallic 3D V */}
-          <path
-            d="M 38 48 L 66 48 L 90 108 L 78 134 L 38 48 Z"
-            fill="url(#vmSilverLeft)"
-            stroke="#FFFFFF"
-            strokeOpacity="0.55"
-            strokeWidth="1"
-          />
-          <path
-            d="M 142 48 L 114 48 L 90 108 L 78 134 L 100 134 L 142 48 Z"
-            fill="url(#vmSilverRight)"
-            stroke="#FFFFFF"
-            strokeOpacity="0.45"
-            strokeWidth="1"
-          />
-
-          {/* Red Play Triangle inside V */}
-          <path
-            d="M 76 58 L 112 76 L 76 94 Z"
-            fill="url(#vmRedPlay)"
-            stroke="#FFB5BC"
-            strokeWidth="1.2"
-          />
-
-          {/* Orbital Neon Crimson Swoosh */}
-          <path
-            d="M 24 98 C 44 128, 138 118, 156 64 C 148 92, 92 134, 24 98 Z"
-            fill="url(#vmSwoosh)"
-          />
-          <path
-            d="M 22 95 C 48 124, 135 112, 155 62"
-            fill="none"
-            stroke="#FF5262"
-            strokeWidth="2.4"
-            strokeLinecap="round"
-          />
-        </svg>
-      </div>
-
-      {/* VidMate Wordmark */}
-      <div className="font-display font-extrabold tracking-tight text-[30px] leading-none -mt-2 flex items-baseline drop-shadow-[0_2px_10px_rgba(0,0,0,0.9)]">
-        <span className="bg-gradient-to-b from-white via-[#E5E7EB] to-[#8E95A3] bg-clip-text text-transparent">
-          Vid
-        </span>
-        <span className="bg-gradient-to-b from-[#FF5967] via-[#E50914] to-[#98030B] bg-clip-text text-transparent drop-shadow-[0_0_12px_rgba(229,9,20,0.65)]">
-          Mate
-        </span>
-      </div>
-
-      {/* ((•)) LIVE Capsule */}
-      {showLiveBadge && (
-        <div className="mt-1.5 inline-flex items-center gap-1.5 px-3.5 py-0.5 rounded-full vm-gloss-red border border-white/75 shadow-[0_0_18px_rgba(255,30,45,0.7)]">
-          <svg viewBox="0 0 24 16" className="w-4 h-3 text-white">
-            <circle cx="12" cy="8" r="2.1" fill="currentColor" />
-            <path d="M8.5 4.8a4.6 4.6 0 0 0 0 6.4M15.5 4.8a4.6 4.6 0 0 1 0 6.4" stroke="currentColor" strokeWidth="1.7" fill="none" strokeLinecap="round" />
-            <path d="M5.5 2.5a8 8 0 0 0 0 11M18.5 2.5a8 8 0 0 1 0 11" stroke="currentColor" strokeWidth="1.5" fill="none" strokeLinecap="round" />
-          </svg>
-          <span className="font-display font-extrabold text-[11px] tracking-[0.14em] text-white">
-            LIVE
-          </span>
-        </div>
-      )}
+    <div className="inline-flex items-center justify-center select-none shrink-0">
+      <img
+        src={src}
+        alt="Alpha Party Live"
+        draggable={false}
+        className={`${sizeClass} object-contain drop-shadow-[0_0_20px_rgba(192,38,211,0.45)]`}
+      />
     </div>
   );
 };
 
 export const AppIconBadge: React.FC = () => (
-  <div className="relative w-44 h-44 rounded-[34px] p-[2px] bg-gradient-to-br from-[#FF5967] via-[#F5B82E] to-[#98030B] shadow-[0_0_38px_rgba(229,9,20,0.45)] flex items-center justify-center">
-    <div className="relative w-full h-full rounded-[32px] bg-[#090204] overflow-hidden flex items-center justify-center">
-      <SilkBackdrop variant="banner" />
-      <div className="relative z-10 -mt-1">
-        <VidMateLogo size="sm" showLiveBadge />
-      </div>
-    </div>
+  <div className="relative w-44 h-44 flex items-center justify-center select-none shrink-0">
+    <img
+      src={ALPHA_PARTY_LOGO_URL}
+      alt="Alpha Party Live"
+      draggable={false}
+      className="w-full h-full object-contain drop-shadow-[0_0_32px_rgba(192,38,211,0.5)]"
+    />
   </div>
 );
 

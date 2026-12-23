@@ -62,7 +62,6 @@ import {
   WalletScreen,
 } from './screens/CommerceAndSettingsScreens';
 import { GamesScreen } from './screens/GamesScreen';
-import { AdminPanelScreen } from './screens/AdminPanelScreen';
 import { CpManagementPanel } from './screens/CpManagementPanel';
 import { GenCManagementPanel } from './screens/GenCManagementPanel';
 import { ThemeProvider, useTheme } from './theme/ThemeContext';
@@ -93,7 +92,6 @@ import {
   createBackendSession,
   endLiveStreamApi,
   endRoomApi,
-  fetchAdminStatusApi,
   fetchDevSandboxApi,
   fetchInboxThreadsApi,
   fetchOwnProfileApi,
@@ -280,7 +278,6 @@ function VidMateAppContent() {
   const [immersiveActive, setImmersiveActive] = useState(false);
   const [giftsCatalog, setGiftsCatalog] = useState<GiftItem[]>(STORE_GIFTS);
   const [storeCatalog, setStoreCatalog] = useState<StoreCatalogItem[]>([]);
-  const [serverAdminVerified, setServerAdminVerified] = useState(false);
   const [accountAlert, setAccountAlert] = useState<string | null>(null);
 
   const [coins, setCoins] = useState<number>(() => {
@@ -353,13 +350,6 @@ function VidMateAppContent() {
   const [authResolved, setAuthResolved] = useState(false);
   const [splashDone, setSplashDone] = useState(false);
   const [hasAuthenticatedSession, setHasAuthenticatedSession] = useState(false);
-  const canOpenAdmin = Boolean(
-    hasAuthenticatedSession &&
-      !isSandboxSession &&
-      auth.currentUser?.emailVerified === true &&
-      normalizedAuthEmail === TEST_ACCOUNT_EMAIL &&
-      serverAdminVerified
-  );
   const wasFirebaseSignedInRef = React.useRef(false);
   const hydratedUidRef = React.useRef<string | null>(null);
   const isSandboxRef = React.useRef(false);
@@ -409,7 +399,6 @@ function VidMateAppContent() {
     setIsSandboxSession(false);
     setActiveAccountEmail(null);
     setHasAuthenticatedSession(false);
-    setServerAdminVerified(false);
     setAccountAlert(null);
     setViewingProfileId(null);
     setInitialInboxThreadId(null);
@@ -469,10 +458,6 @@ function VidMateAppContent() {
           avatar: fbUser.photoURL || undefined,
           role: 'VIEWER',
         }).catch(() => null);
-        if ((fbUser.email || '').trim().toLowerCase() === TEST_ACCOUNT_EMAIL) {
-          const adm = await fetchAdminStatusApi().catch(() => null);
-          if (!cancelled) setServerAdminVerified(Boolean(adm?.isAdmin));
-        }
         return;
       }
 
@@ -515,20 +500,18 @@ function VidMateAppContent() {
         role: 'VIEWER',
       }).catch(() => null);
 
-      const [ownSrvProfile, fsProfile, walletData, serverThreads, adminStatus, fsAppConfig] =
+      const [ownSrvProfile, fsProfile, walletData, serverThreads, fsAppConfig] =
         await Promise.all([
           fetchOwnProfileApi().catch(() => null),
           fetchUserProfileFromFirestore(fbUser.uid).catch(() => null),
           fetchWalletApi().catch(() => null),
           fetchInboxThreadsApi().catch(() => []),
-          fetchAdminStatusApi().catch(() => null),
           fetchAppConfigFromFirestore().catch(() => null),
         ]);
       void cleanupOwnStaleSessionsFirestore(fbUser.uid);
 
       if (cancelled) return;
 
-      setServerAdminVerified(Boolean(adminStatus?.isAdmin));
       if (fsAppConfig && fsAppConfig.globalTheme) {
         applyServerSettings({
           ...settings,
@@ -541,7 +524,9 @@ function VidMateAppContent() {
       }
 
       const resolvedRealName =
-        fsProfile?.name && fsProfile.name !== 'VidMate User'
+        fsProfile?.name &&
+        fsProfile.name !== 'Alpha Party User' &&
+        fsProfile.name !== 'VidMate User'
           ? fsProfile.name
           : fbUser.displayName?.trim() || '';
       const resolvedRealAvatar =
@@ -551,7 +536,9 @@ function VidMateAppContent() {
 
       const srvNeedsNameUpgrade =
         Boolean(resolvedRealName) &&
-        (!ownSrvProfile?.name || ownSrvProfile.name === 'VidMate User');
+        (!ownSrvProfile?.name ||
+          ownSrvProfile.name === 'Alpha Party User' ||
+          ownSrvProfile.name === 'VidMate User');
       const srvNeedsAvatarUpgrade =
         Boolean(resolvedRealAvatar) &&
         (!ownSrvProfile?.avatar || ownSrvProfile.avatar === DEFAULT_AVATAR_SVG);
@@ -590,7 +577,7 @@ function VidMateAppContent() {
               ...EMPTY_USER_PROFILE,
               id: fbUser.uid,
               uid: fbUser.uid,
-              name: resolvedRealName || 'VidMate Creator',
+              name: resolvedRealName || 'Alpha Party Creator',
               handle: `@user_${fbUser.uid.slice(-5)}`,
               avatar: resolvedRealAvatar || DEFAULT_AVATAR_SVG,
             }
@@ -737,7 +724,6 @@ function VidMateAppContent() {
         setFirebaseIdToken(null);
         setActiveAccountEmail(null);
         setHasAuthenticatedSession(false);
-        setServerAdminVerified(false);
 
         if (wasFirebaseSignedInRef.current && !isSandboxRef.current) {
           wasFirebaseSignedInRef.current = false;
@@ -835,10 +821,7 @@ function VidMateAppContent() {
     if (hasAuthenticatedSession && !isSandboxSession && (screen === 'login' || screen === 'register')) {
       setScreen('home');
     }
-    if (screen === 'admin' && !canOpenAdmin) {
-      setScreen('home');
-    }
-  }, [authResolved, splashDone, hasAuthenticatedSession, isSandboxSession, screen, canOpenAdmin]);
+  }, [authResolved, splashDone, hasAuthenticatedSession, isSandboxSession, screen]);
 
   useEffect(() => {
     if (screen !== 'live' && screen !== 'rooms') {
@@ -923,7 +906,6 @@ function VidMateAppContent() {
       });
 
       setIsSandboxSession(true);
-      setServerAdminVerified(false);
       setActiveAccountEmail(null);
       setUser(
         mergeServerProfile(
@@ -1524,7 +1506,6 @@ function VidMateAppContent() {
           <ProfileScreen
             user={user}
             viewingUserId={viewingProfileId}
-            canOpenAdmin={canOpenAdmin}
             videos={videos}
             coins={coins}
             onUpdateProfile={(updates) => {
@@ -1597,11 +1578,9 @@ function VidMateAppContent() {
       case 'settings':
         return (
           <SettingsScreen
-            canOpenAdmin={canOpenAdmin}
             onNavigate={navigateTopLevel}
             onLogout={() => {
               wasFirebaseSignedInRef.current = false;
-              setServerAdminVerified(false);
               void handleCloseMinimized();
               void agoraService.leaveAudioRoom().catch(() => {});
               void agoraService.leaveVideoLive().catch(() => {});
@@ -1609,23 +1588,6 @@ function VidMateAppContent() {
               resetLocalSessionState();
               setScreen('login');
             }}
-          />
-        );
-      case 'admin':
-        return canOpenAdmin ? (
-          <AdminPanelScreen
-            canOpenAdmin={canOpenAdmin}
-            adminEmail={activeAccountEmail || auth.currentUser?.email || null}
-            onNavigate={navigateTopLevel}
-            onCatalogChanged={() => void refreshCatalogs()}
-          />
-        ) : (
-          <HomeFeedScreen
-            user={user}
-            videos={videos}
-            onToggleLike={handleToggleLike}
-            onNavigate={navigateTopLevel}
-            onViewProfile={openUserProfile}
           />
         );
       case 'cp':
@@ -1667,12 +1629,12 @@ function VidMateAppContent() {
           <div className="flex items-center gap-6">
             <AppIconBadge />
             <div>
-              <div className="font-display font-black text-4xl tracking-tight leading-none flex items-baseline gap-2">
+              <div className="font-display font-black text-3xl tracking-tight leading-none flex items-baseline gap-2 flex-wrap">
                 <span className="bg-gradient-to-b from-slate-900 via-slate-700 to-slate-500 dark:from-white dark:via-zinc-200 dark:to-zinc-400 bg-clip-text text-transparent">
-                  VidMate
+                  Alpha Party
                 </span>
                 <span className="italic text-[var(--vm-primary-bright)] drop-shadow-[0_0_16px_var(--vm-glow)]">
-                  LIVE
+                  Live
                 </span>
               </div>
               <p className="mt-2 text-sm text-slate-600 dark:text-zinc-300 tracking-wide">
@@ -1712,7 +1674,7 @@ function VidMateAppContent() {
           <div className="vm-card rounded-2xl p-3.5 space-y-2.5">
             <div className="flex items-center justify-between">
               <span className="text-xs font-bold text-amber-700 dark:text-[#F5B82E]">
-                All VidMate LIVE Screens
+                All Alpha Party Live Screens
               </span>
               <span className="text-[11px] text-slate-500 dark:text-zinc-400 font-mono-num">
                 Coins: {coins.toLocaleString()}
@@ -1807,7 +1769,7 @@ function VidMateAppContent() {
         {/* Interactive Phone Viewport */}
         <main className="w-full sm:w-[392px] h-[100dvh] sm:h-[812px] sm:rounded-[44px] sm:p-[7px] vm-phone-bezel flex flex-col shrink-0 overflow-hidden">
           <div className="relative flex-1 w-full h-full sm:rounded-[38px] vm-bg-app overflow-hidden flex flex-col">
-            {settings.maintenanceMode && !canOpenAdmin && (
+            {settings.maintenanceMode && (
               <div className="px-3 py-1.5 bg-amber-500/20 border-b border-amber-500/40 text-center text-[10px] font-bold text-amber-800 dark:text-amber-200">
                 Scheduled Maintenance Mode is active — some actions may be limited.
               </div>

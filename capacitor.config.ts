@@ -2,7 +2,7 @@ import type { CapacitorConfig } from '@capacitor/cli';
 
 const config: CapacitorConfig = {
   appId: 'com.vidmate.live',
-  appName: 'VidMate LIVE',
+  appName: 'Alpha Party Live',
   webDir: 'dist',
   server: {
     androidScheme: 'https',

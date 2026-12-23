@@ -1,4 +1,4 @@
-name: VidMate LIVE CI
+name: Alpha Party Live CI
 
 on:
   push:

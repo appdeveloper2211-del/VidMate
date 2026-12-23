@@ -131,36 +131,36 @@ export const CURATED_ROOM_TRACKS: {
   {
     id: 'track-royal-lounge',
     title: 'Royal Velvet Lounge',
-    artist: 'VidMate Audio Studio',
+    artist: 'Alpha Party Audio Studio',
     bpm: 92,
     freqSequence: [261.63, 329.63, 392.0, 493.88],
   },
   {
     id: 'track-midnight-pulse',
     title: 'Midnight Neon Pulse',
-    artist: 'VidMate Audio Studio',
+    artist: 'Alpha Party Audio Studio',
     bpm: 118,
     freqSequence: [220.0, 261.63, 329.63, 440.0],
   },
   {
     id: 'track-golden-acoustic',
     title: 'Golden Hour Chill',
-    artist: 'VidMate Audio Studio',
+    artist: 'Alpha Party Audio Studio',
     bpm: 84,
     freqSequence: [293.66, 369.99, 440.0, 587.33],
   },
   {
     id: 'track-galaxy-ambient',
     title: 'Galaxy Starlight',
-    artist: 'VidMate Audio Studio',
+    artist: 'Alpha Party Audio Studio',
     bpm: 76,
     freqSequence: [196.0, 246.94, 293.66, 392.0],
   },
 ];
 
 export const EMPTY_USER_PROFILE: UserProfile = {
-  name: 'VidMate User',
-  handle: '@vidmate_user',
+  name: 'Alpha Party User',
+  handle: '@alpha_user',
   id: '',
   bio: '',
   avatar: DEFAULT_AVATAR_SVG,

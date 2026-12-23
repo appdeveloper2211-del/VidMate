@@ -1,6 +1,6 @@
 {
 	"appId": "com.vidmate.live",
-	"appName": "VidMate LIVE",
+	"appName": "Alpha Party Live",
 	"webDir": "dist",
 	"server": {
 		"androidScheme": "https",

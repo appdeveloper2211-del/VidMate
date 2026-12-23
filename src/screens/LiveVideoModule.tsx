@@ -476,10 +476,10 @@ export const LiveVideoScreen: React.FC<LiveVideoModuleProps> = ({
       </header>
 
       <div className="flex-1 overflow-y-auto px-3.5 py-3 space-y-3 no-scrollbar">
-        {/* VidMate LIVE Broadcast Hero */}
+        {/* Alpha Party Live Broadcast Hero */}
         <div className="w-full relative h-28 rounded-2xl overflow-hidden border border-[#ff3a4a]/60 shadow-[0_0_24px_rgba(229,9,20,0.3)] flex items-center justify-between px-4">
           <SilkBackdrop variant="banner" />
-          <div className="relative z-10 scale-[0.68] -ml-4">
+          <div className="relative z-10">
             <VidMateLogo size="sm" showLiveBadge />
           </div>
           <div className="relative z-10 text-right space-y-1.5">
