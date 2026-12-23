@@ -416,7 +416,7 @@ export async function registerPushMessaging(
     const messaging = getMessaging(app);
     if (onForegroundMessage) {
       onMessage(messaging, (payload) => {
-        const title = payload.notification?.title || 'Alpha Party Live';
+        const title = payload.notification?.title || 'Sono Party Live';
         const body = payload.notification?.body || 'New live update';
         onForegroundMessage(title, body);
       });

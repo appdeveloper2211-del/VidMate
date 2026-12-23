@@ -1,7 +1,7 @@
 {
-  "name": "Alpha Party Live",
-  "short_name": "ALPHA",
-  "description": "Alpha Party Live — Short Video, Live Streaming, Audio & Party Rooms, Store & VIP.",
+  "name": "Sono Party Live",
+  "short_name": "Sono",
+  "description": "Sono Party Live — Short Video, Live Streaming, Audio & Party Rooms, Store & VIP.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

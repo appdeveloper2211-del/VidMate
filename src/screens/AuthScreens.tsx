@@ -140,7 +140,7 @@ export const RegisterScreen: React.FC<AuthProps> = ({ onNavigate, onAuthenticate
       const { user, verificationSent } = await registerWithEmailFirebase(
         contact,
         password,
-        name.trim() || 'Alpha Party Creator',
+        name.trim() || 'Sono Party Creator',
         rememberMe
       );
       if (verificationSent) {
@@ -189,7 +189,7 @@ export const RegisterScreen: React.FC<AuthProps> = ({ onNavigate, onAuthenticate
           Create Your Account
         </h1>
         <p className="mt-1 text-xs text-zinc-400 text-center">
-          Join the Alpha Party Live community
+          Join the Sono Party Live community
         </p>
       </div>
 

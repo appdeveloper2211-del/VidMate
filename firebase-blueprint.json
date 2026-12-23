@@ -2,7 +2,7 @@
   "entities": {
     "UserPublic": {
       "title": "UserPublic",
-      "description": "Public social profile for VidMate LIVE creators and viewers",
+      "description": "Public social profile for Sono Party Live creators and viewers",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },

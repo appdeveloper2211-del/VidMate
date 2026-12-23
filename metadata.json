@@ -1,6 +1,6 @@
 {
-  "name": "Alpha Party Live",
-  "description": "Alpha Party Live — Short Video, Live Streaming, Audio & Party Rooms, Luxury Gifts, Store, Wallet & VIP.",
+  "name": "Sono Party Live",
+  "description": "Sono Party Live — Short Video, Live Streaming, Audio & Party Rooms, Luxury Gifts, Store, Wallet & VIP.",
   "requestFramePermissions": ["camera", "microphone"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

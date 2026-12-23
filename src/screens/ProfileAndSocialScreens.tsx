@@ -64,7 +64,7 @@ import {
   STORE_GIFTS,
 } from '../data/mockData';
 import {
-  ALPHA_PARTY_LOGO_SMALL_URL,
+  SONO_PARTY_LOGO_SMALL_URL,
   CrownIcon,
   GiftArtwork,
   PhoenixWingsCover,
@@ -457,9 +457,9 @@ export const ProfileScreen: React.FC<ProfileProps> = ({
             <ArrowLeft className="w-5 h-5" />
           </button>
           <img
-            src={ALPHA_PARTY_LOGO_SMALL_URL}
-            alt="Alpha Party Live"
-            className="w-7 h-7 object-contain drop-shadow-[0_0_6px_rgba(232,121,249,0.5)]"
+            src={SONO_PARTY_LOGO_SMALL_URL}
+            alt="Sono Party Live"
+            className="w-7 h-7 object-contain drop-shadow-[0_0_6px_rgba(168,85,247,0.55)]"
           />
         </div>
 

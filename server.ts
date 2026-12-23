@@ -381,12 +381,12 @@ try {
           });
         } catch {
           firebaseInitWarning = 'FIREBASE_SERVICE_ACCOUNT_JSON is not valid JSON; falling back to application default credentials.';
-          console.warn(`[Alpha Party Live] ${firebaseInitWarning}`);
+          console.warn(`[Sono Party Live] ${firebaseInitWarning}`);
           initializeApp({ projectId });
         }
       } else {
         firebaseInitWarning = 'FIREBASE_SERVICE_ACCOUNT_JSON does not appear to be JSON; falling back to application default credentials.';
-        console.warn(`[Alpha Party Live] ${firebaseInitWarning}`);
+        console.warn(`[Sono Party Live] ${firebaseInitWarning}`);
         initializeApp({ projectId });
       }
     } else {
@@ -396,7 +396,7 @@ try {
   firebaseAdminReady = true;
 } catch (err) {
   firebaseInitWarning = err instanceof Error ? err.message : 'Firebase Admin initialization failed';
-  console.warn(`[Alpha Party Live] Firebase Admin init warning: ${firebaseInitWarning}`);
+  console.warn(`[Sono Party Live] Firebase Admin init warning: ${firebaseInitWarning}`);
   firebaseAdminReady = false;
 }
 
@@ -1285,6 +1285,7 @@ export function createApp(options: CreateAppOptions = {}) {
     const cleanFallbackName =
       usernameFallback &&
       usernameFallback.trim() &&
+      usernameFallback.trim() !== 'Sono Party User' &&
       usernameFallback.trim() !== 'Alpha Party User' &&
       usernameFallback.trim() !== 'VidMate User'
         ? usernameFallback.trim().slice(0, 50)
@@ -1295,7 +1296,7 @@ export function createApp(options: CreateAppOptions = {}) {
         : '';
 
     if (!profile) {
-      const cleanName = cleanFallbackName || 'Alpha Party User';
+      const cleanName = cleanFallbackName || 'Sono Party User';
       const baseHandle = `@${cleanName.replace(/[^a-zA-Z0-9_]/g, '').toLowerCase() || 'user'}_${userId.slice(-4)}`;
       profile = {
         id: userId,
@@ -1328,7 +1329,10 @@ export function createApp(options: CreateAppOptions = {}) {
       let updated = false;
       if (
         cleanFallbackName &&
-        (!profile.name || profile.name === 'Alpha Party User' || profile.name === 'VidMate User')
+        (!profile.name ||
+          profile.name === 'Sono Party User' ||
+          profile.name === 'Alpha Party User' ||
+          profile.name === 'VidMate User')
       ) {
         profile.name = cleanFallbackName;
         updated = true;
@@ -1780,7 +1784,7 @@ export function createApp(options: CreateAppOptions = {}) {
     if (!isAdmin) {
       if (appSettingsStore.maintenanceMode) {
         res.status(503).json({
-          error: 'Alpha Party Live is currently in maintenance mode. Please try again later.',
+          error: 'Sono Party Live is currently in maintenance mode. Please try again later.',
           code: 'MAINTENANCE_MODE',
         });
         return false;
@@ -1900,7 +1904,7 @@ export function createApp(options: CreateAppOptions = {}) {
         const decoded = await verifyIdTokenFn(token);
         const prof = getOrCreateProfile(
           decoded.uid,
-          String(decoded.name || decoded.email || 'Alpha Party User'),
+          String(decoded.name || decoded.email || 'Sono Party User'),
           String(decoded.picture || DEFAULT_SVG_AVATAR)
         );
         if (decoded.email && decoded.emailVerified) {
@@ -1920,7 +1924,7 @@ export function createApp(options: CreateAppOptions = {}) {
         req.vmSession = {
           token,
           userId: decoded.uid,
-          username: prof.name || String(decoded.name || decoded.email || 'Alpha Party User'),
+          username: prof.name || String(decoded.name || decoded.email || 'Sono Party User'),
           avatar: prof.avatar || String(decoded.picture || DEFAULT_SVG_AVATAR),
           email: decoded.email,
           emailVerified: Boolean(decoded.emailVerified),
@@ -2030,6 +2034,9 @@ export function createApp(options: CreateAppOptions = {}) {
     );
     res.json({
       ok: true,
+      appName: 'Sono Party Live',
+      shortName: 'Sono',
+      adminBrand: 'Sono Party Admin',
       service: 'vidmate-live-api',
       timestamp: new Date().toISOString(),
       firebaseAdminReady,
@@ -2214,7 +2221,7 @@ export function createApp(options: CreateAppOptions = {}) {
       res.status(403).json({ error: 'Forbidden: Reserved sandbox ID requires explicit sandboxTestId' });
       return;
     }
-    let rawName = String(req.body?.username || 'Alpha Party User').slice(0, 50);
+    let rawName = String(req.body?.username || 'Sono Party User').slice(0, 50);
     let rawAvatar = String(req.body?.avatar || DEFAULT_SVG_AVATAR).slice(0, 500);
     let verifiedEmail: string | undefined;
     let emailVerified = false;
@@ -2232,7 +2239,7 @@ export function createApp(options: CreateAppOptions = {}) {
         authSource = 'firebase';
       } catch (err) {
         console.warn(
-          '[Alpha Party Live] Firebase ID token verification failed on /api/auth/session:',
+          '[Sono Party Live] Firebase ID token verification failed on /api/auth/session:',
           err instanceof Error ? err.message : 'invalid token'
         );
       }
@@ -3886,7 +3893,12 @@ export function createApp(options: CreateAppOptions = {}) {
           });
           return;
         }
-        if (existing.name && existing.name !== 'Alpha Party User' && existing.name !== 'VidMate User') {
+        if (
+          existing.name &&
+          existing.name !== 'Sono Party User' &&
+          existing.name !== 'Alpha Party User' &&
+          existing.name !== 'VidMate User'
+        ) {
           next.nameUpdatedAt = now;
         }
         next.name = nextName;
@@ -3992,7 +4004,7 @@ export function createApp(options: CreateAppOptions = {}) {
       return;
     }
     const me = getOrCreateProfile(session.userId, session.username, session.avatar);
-    const target = getOrCreateProfile(targetId, String(req.body?.targetName || 'Alpha Party Creator'));
+    const target = getOrCreateProfile(targetId, String(req.body?.targetName || 'Sono Party Creator'));
     let myFollowing = followEdges.get(session.userId);
     if (!myFollowing) {
       myFollowing = new Set();
@@ -4058,7 +4070,7 @@ export function createApp(options: CreateAppOptions = {}) {
           id: t.id,
           targetUserId: otherId,
           participantIds: t.participantIds,
-          name: otherProf?.name || 'Alpha Party User',
+          name: otherProf?.name || 'Sono Party User',
           handle: otherProf?.handle || '@user',
           avatar: otherProf?.avatar || DEFAULT_SVG_AVATAR,
           lastMessage: t.lastMessage,
@@ -4085,7 +4097,7 @@ export function createApp(options: CreateAppOptions = {}) {
     const pair = [uid, targetUserId].sort() as [string, string];
     const threadId = `dm_${pair[0]}_${pair[1]}`.replace(/[^a-zA-Z0-9_-]/g, '_');
     let thread = inboxThreads.get(threadId);
-    const targetProf = getOrCreateProfile(targetUserId, String(req.body?.targetName || 'Alpha Party User'), req.body?.targetAvatar);
+    const targetProf = getOrCreateProfile(targetUserId, String(req.body?.targetName || 'Sono Party User'), req.body?.targetAvatar);
     if (!thread) {
       thread = {
         id: threadId,
@@ -4299,8 +4311,8 @@ export function createApp(options: CreateAppOptions = {}) {
       avatar: prof.avatar,
       poster: String(req.body?.poster || prof.avatar).slice(0, 500),
       videoUrl: typeof req.body?.videoUrl === 'string' ? req.body.videoUrl.slice(0, 500) : undefined,
-      caption: String(req.body?.caption || 'New Alpha Party clip').slice(0, 300),
-      hashtags: String(req.body?.hashtags || '#AlphaPartyLive').slice(0, 140),
+      caption: String(req.body?.caption || 'New Sono Party clip').slice(0, 300),
+      hashtags: String(req.body?.hashtags || '#SonoPartyLive').slice(0, 140),
       category,
       likes: 0,
       soundName: String(req.body?.soundName || `Original Sound — ${prof.name}`).slice(0, 80),
@@ -4587,6 +4599,8 @@ export function createApp(options: CreateAppOptions = {}) {
     const session = req.vmSession!;
     res.json({
       ok: true,
+      appName: 'Sono Party Live',
+      adminBrand: 'Sono Party Admin',
       ownerEmail: OWNER_ADMIN_EMAIL,
       userId: session.userId,
       email: session.email,
@@ -4844,7 +4858,7 @@ export function createApp(options: CreateAppOptions = {}) {
     }
     let prof = serverProfiles.get(userId);
     if (!prof && req.body?.createIfMissing === true && /^[a-zA-Z0-9_-]{4,128}$/.test(userId) && !sandboxProfiles.has(userId)) {
-      const fallbackName = String(req.body?.targetName || 'Alpha Party User').trim().slice(0, 50);
+      const fallbackName = String(req.body?.targetName || 'Sono Party User').trim().slice(0, 50);
       prof = getOrCreateProfile(userId, fallbackName);
       if (typeof req.body?.targetEmail === 'string' && req.body.targetEmail.trim()) {
         prof.email = req.body.targetEmail.trim().slice(0, 120);
@@ -5279,7 +5293,7 @@ export function createApp(options: CreateAppOptions = {}) {
     const session = req.vmSession!;
     const targetMode: ServerAdminNotificationBroadcast['targetMode'] =
       req.body?.targetMode === 'vip' || req.body?.targetMode === 'uids' ? req.body.targetMode : 'all';
-    const title = String(req.body?.title || 'Alpha Party Live Announcement').trim().slice(0, 80);
+    const title = String(req.body?.title || 'Sono Party Live Announcement').trim().slice(0, 80);
     const message = String(req.body?.message || '').trim().slice(0, 240);
     const minVipLevel = Math.max(0, Number(req.body?.minVipLevel || 1));
     const targetUids: string[] = Array.isArray(req.body?.targetUids)
@@ -6304,7 +6318,7 @@ export function createApp(options: CreateAppOptions = {}) {
   });
 
   app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
-    console.error('[Alpha Party Live] Unhandled server error:', err?.message || err);
+    console.error('[Sono Party Live] Unhandled server error:', err?.message || err);
     res.status(500).json({
       error: process.env.NODE_ENV === 'production' ? 'Internal server error' : err.message,
     });
@@ -6337,11 +6351,11 @@ async function startServer() {
   }
 
   const httpServer = app.listen(port, '0.0.0.0', () => {
-    console.log(`Alpha Party Live server running on http://0.0.0.0:${port}`);
+    console.log(`Sono Party Live server running on http://0.0.0.0:${port}`);
   });
 
   const shutdown = (signal: string) => {
-    console.log(`Received ${signal}, shutting down Alpha Party Live server cleanly...`);
+    console.log(`Received ${signal}, shutting down Sono Party Live server cleanly...`);
     (app as express.Express & { flushPersistence?: () => void }).flushPersistence?.();
     httpServer.close(() => {
       process.exit(0);

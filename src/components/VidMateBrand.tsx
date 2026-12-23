@@ -95,8 +95,8 @@ export const SilkBackdrop: React.FC<{ variant?: 'splash' | 'auth' | 'banner' }> 
   </div>
 );
 
-export const ALPHA_PARTY_LOGO_URL = '/icons/alpha-party-live-transparent.png';
-export const ALPHA_PARTY_LOGO_SMALL_URL = '/icons/alpha-party-live-logo-256.png';
+export const SONO_PARTY_LOGO_URL = '/icons/sono-party-live-transparent.png';
+export const SONO_PARTY_LOGO_SMALL_URL = '/icons/sono-party-live-logo-256.png';
 
 export const VidMateLogo: React.FC<{
   size?: 'xs' | 'sm' | 'md' | 'lg';
@@ -108,15 +108,15 @@ export const VidMateLogo: React.FC<{
     md: 'w-32 h-32',
     lg: 'w-48 h-48',
   }[size];
-  const src = size === 'xs' || size === 'sm' ? ALPHA_PARTY_LOGO_SMALL_URL : ALPHA_PARTY_LOGO_URL;
+  const src = size === 'xs' || size === 'sm' ? SONO_PARTY_LOGO_SMALL_URL : SONO_PARTY_LOGO_URL;
 
   return (
     <div className="inline-flex items-center justify-center select-none shrink-0">
       <img
         src={src}
-        alt="Alpha Party Live"
+        alt="Sono Party Live"
         draggable={false}
-        className={`${sizeClass} object-contain drop-shadow-[0_0_20px_rgba(192,38,211,0.45)]`}
+        className={`${sizeClass} object-contain drop-shadow-[0_0_20px_rgba(168,85,247,0.5)]`}
       />
     </div>
   );
@@ -125,10 +125,10 @@ export const VidMateLogo: React.FC<{
 export const AppIconBadge: React.FC = () => (
   <div className="relative w-44 h-44 flex items-center justify-center select-none shrink-0">
     <img
-      src={ALPHA_PARTY_LOGO_URL}
-      alt="Alpha Party Live"
+      src={SONO_PARTY_LOGO_URL}
+      alt="Sono Party Live"
       draggable={false}
-      className="w-full h-full object-contain drop-shadow-[0_0_32px_rgba(192,38,211,0.5)]"
+      className="w-full h-full object-contain drop-shadow-[0_0_32px_rgba(168,85,247,0.55)]"
     />
   </div>
 );

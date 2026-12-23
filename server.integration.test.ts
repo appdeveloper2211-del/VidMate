@@ -1124,7 +1124,7 @@ async function runTests() {
             uid: 'owner-uid-001',
             email: 'appdeveloper2211@gmail.com',
             emailVerified: true,
-            name: 'Alpha Party Owner',
+            name: 'Sono Party Owner',
           };
         }
         if (idToken === 'fb-owner-unverified') {
@@ -1363,7 +1363,7 @@ async function runTests() {
       const broadcastRes = await jsonFetch(adminBase, '/api/admin/notifications/send', {
         method: 'POST',
         token: ownerToken,
-        body: { targetMode: 'all', title: 'Platform Notice', message: 'Welcome to upgraded Alpha Party Live!' },
+        body: { targetMode: 'all', title: 'Platform Notice', message: 'Welcome to upgraded Sono Party Live!' },
       });
       assert.equal(broadcastRes.status, 201);
       assert.ok(broadcastRes.body.broadcast.sentCount >= 2);
@@ -1706,7 +1706,7 @@ async function runTests() {
         method: 'POST',
         token: gencT,
         body: {
-          name: 'Lenzo Royal Agency',
+          name: 'Sono Royal Agency',
           region: 'Middle East',
           representativeName: 'Private Rep',
           representativeContact: '+971-50-000-0000',

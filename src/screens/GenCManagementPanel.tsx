@@ -599,7 +599,7 @@ export const GenCManagementPanel: React.FC<GenCManagementPanelProps> = ({
                           </div>
                         </div>
 
-                        {/* Lenzo Party Live–style Metrics Strip */}
+                        {/* Sono Party Live Metrics Strip */}
                         <div className="grid grid-cols-4 gap-1.5 bg-black/5 dark:bg-black/35 rounded-xl p-2 text-center">
                           <div>
                             <div className="text-[9px] text-slate-500 dark:text-zinc-400 flex items-center justify-center gap-0.5">

@@ -116,7 +116,7 @@ export const GamesScreen: React.FC<GamesScreenProps> = ({
 
         <div className="text-center">
           <h1 className="text-base font-display font-extrabold text-slate-900 dark:text-white tracking-tight">
-            Alpha Party Games
+            Sono Party Games
           </h1>
           <p className="text-[10px] text-amber-600 dark:text-[#FFE07D]">Play with Coins · Instant Rewards</p>
         </div>

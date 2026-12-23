@@ -1,4 +1,4 @@
-name: Alpha Party Live CI
+name: Sono Party Live CI
 
 on:
   push:

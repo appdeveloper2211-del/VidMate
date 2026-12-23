@@ -836,7 +836,7 @@ export async function fetchRegisteredUsersFromFirestore(
     const users: FirestoreRegisteredUserRecord[] = snap.docs.map((d) => {
       const data = d.data();
       const uid = String(data.uid || d.id);
-      const name = String(data.displayName || 'Alpha Party User');
+      const name = String(data.displayName || 'Sono Party User');
       const handle = String(data.handle || `@${uid.slice(0, 8)}`);
       return {
         uid,
