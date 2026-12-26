@@ -45,6 +45,6 @@ jobs:
       - name: Upload Production Dist Artifact
         uses: actions/upload-artifact@v6
         with:
-          name: vidmate-live-dist
+          name: sunoparty-dist
           path: dist
           retention-days: 7

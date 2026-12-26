@@ -170,7 +170,7 @@ jobs:
       - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v6
         with:
-          name: vidmate-live-debug-apk
+          name: sunoparty-debug-apk
           path: android/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 14
@@ -179,7 +179,7 @@ jobs:
         if: env.HAS_SIGNING_CONFIG == 'true'
         uses: actions/upload-artifact@v6
         with:
-          name: vidmate-live-release-apk
+          name: sunoparty-release-apk
           path: android/app/build/outputs/apk/release/*.apk
           if-no-files-found: error
           retention-days: 14
@@ -187,7 +187,7 @@ jobs:
       - name: Upload Release AAB Artifact
         uses: actions/upload-artifact@v6
         with:
-          name: vidmate-live-release-aab
+          name: sunoparty-release-aab
           path: android/app/build/outputs/bundle/release/*.aab
           if-no-files-found: error
           retention-days: 14
@@ -201,15 +201,15 @@ jobs:
             echo "- **Version Name**: \`${VIDMATE_VERSION_NAME:-1.0.0}\`"
             echo "- **Version Code**: \`${VIDMATE_VERSION_CODE:-1}\`"
             echo "- **Android \`google-services.json\`**: $([ "${HAS_GOOGLE_SERVICES_JSON}" = "true" ] && echo 'CONFIGURED' || echo 'MISSING (add GOOGLE_SERVICES_JSON_BASE64 secret for native Google Sign-In & FCM)')"
-            echo "- **Debug APK (\`vidmate-live-debug-apk\`)**: $([ -s android/app/build/outputs/apk/debug/app-debug.apk ] && echo 'PASSED' || echo 'FAILED')"
+            echo "- **Debug APK (\`sunoparty-debug-apk\`)**: $([ -s android/app/build/outputs/apk/debug/app-debug.apk ] && echo 'PASSED' || echo 'FAILED')"
             if [ "${HAS_SIGNING_CONFIG}" = "true" ]; then
               echo "- **Release Signing**: PASSED (Signed with GitHub Secrets keystore)"
-              echo "- **Signed Release APK (\`vidmate-live-release-apk\`)**: $([ -s android/app/build/outputs/apk/release/app-release.apk ] && echo 'PASSED' || echo 'FAILED')"
-              echo "- **Signed Release AAB (\`vidmate-live-release-aab\`)**: $([ -s android/app/build/outputs/bundle/release/app-release.aab ] && echo 'PASSED' || echo 'FAILED')"
+              echo "- **Signed Release APK (\`sunoparty-release-apk\`)**: $([ -s android/app/build/outputs/apk/release/app-release.apk ] && echo 'PASSED' || echo 'FAILED')"
+              echo "- **Signed Release AAB (\`sunoparty-release-aab\`)**: $([ -s android/app/build/outputs/bundle/release/app-release.aab ] && echo 'PASSED' || echo 'FAILED')"
             else
               echo "- **Release Signing**: BLOCKED BY MISSING CONFIGURATION"
-              echo "- **Signed Release APK (\`vidmate-live-release-apk\`)**: SKIPPED (Signing secrets not set)"
-              echo "- **Release AAB (\`vidmate-live-release-aab\`)**: $([ -s android/app/build/outputs/bundle/release/app-release.aab ] && echo 'PASSED (UNSIGNED — add signing secrets for Play Store upload)' || echo 'FAILED')"
+              echo "- **Signed Release APK (\`sunoparty-release-apk\`)**: SKIPPED (Signing secrets not set)"
+              echo "- **Release AAB (\`sunoparty-release-aab\`)**: $([ -s android/app/build/outputs/bundle/release/app-release.aab ] && echo 'PASSED (UNSIGNED — add signing secrets for Play Store upload)' || echo 'FAILED')"
               echo ""
               echo "### Required GitHub Actions Secrets for Signed Play Store Releases"
               echo "- \`ANDROID_KEYSTORE_BASE64\`"
