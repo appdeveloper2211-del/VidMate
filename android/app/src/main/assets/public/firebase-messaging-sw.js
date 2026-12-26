@@ -1,11 +1,11 @@
-/* VidMate LIVE Firebase Cloud Messaging Service Worker */
+/* Sunoparty Firebase Cloud Messaging Service Worker */
 self.addEventListener('push', function (event) {
-  let payload = { title: 'VidMate LIVE', body: 'New live activity!' };
+  let payload = { title: 'Sunoparty', body: 'New live activity!' };
   try {
     if (event.data) {
       const parsed = event.data.json();
       payload = {
-        title: parsed?.notification?.title || parsed?.data?.title || 'VidMate LIVE',
+        title: parsed?.notification?.title || parsed?.data?.title || 'Sunoparty',
         body: parsed?.notification?.body || parsed?.data?.body || 'You have a new notification',
       };
     }
@@ -16,7 +16,9 @@ self.addEventListener('push', function (event) {
   event.waitUntil(
     self.registration.showNotification(payload.title, {
       body: payload.body,
-      tag: 'vidmate-live-notif',
+      icon: '/icons/icon-192x192.png',
+      badge: '/icons/favicon-64x64.png',
+      tag: 'sunoparty-notif',
     })
   );
 });

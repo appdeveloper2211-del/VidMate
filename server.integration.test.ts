@@ -365,7 +365,7 @@ async function runTests() {
     const postVid = await jsonFetch(baseUrl, '/api/videos', {
       method: 'POST',
       token: tokenA,
-      body: { caption: 'First real clip', hashtags: '#AlphaPartyLive', poster: 'https://example.com/p.png' },
+      body: { caption: 'First real clip', hashtags: '#Sunoparty', poster: 'https://example.com/p.png' },
     });
     assert.equal(postVid.status, 201);
     const vidId = postVid.body.video.id as string;

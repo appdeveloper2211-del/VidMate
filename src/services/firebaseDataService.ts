@@ -392,7 +392,7 @@ export async function fetchRecentVideosFromFirestore(): Promise<VideoPost[]> {
         poster: String(data.thumbnailUrl || ''),
         videoUrl: data.videoUrl ? String(data.videoUrl) : undefined,
         caption: String(data.caption || ''),
-        hashtags: String(data.hashtags || '#AlphaPartyLive'),
+        hashtags: String(data.hashtags || '#Sunoparty'),
         likes: Number(data.likesCount || 0),
         likesDisplay: String(data.likesCount || 0),
         commentsDisplay: '0',

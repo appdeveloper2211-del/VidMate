@@ -1177,7 +1177,7 @@ export const CreateVideoScreen: React.FC<CreateVideoProps> = ({
   const [videoPreviewUrl, setVideoPreviewUrl] = useState<string>('');
   const [posterPreviewUrl, setPosterPreviewUrl] = useState<string>(user.avatar || DEFAULT_AVATAR_SVG);
   const [caption, setCaption] = useState('');
-  const [hashtags, setHashtags] = useState('#AlphaPartyLive');
+  const [hashtags, setHashtags] = useState('#Sunoparty');
   const [sound, setSound] = useState('Original Sound');
   const [uploading, setUploading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -1678,7 +1678,7 @@ export const CreateVideoScreen: React.FC<CreateVideoProps> = ({
               type="text"
               value={hashtags}
               onChange={(e) => setHashtags(e.target.value)}
-              placeholder="#AlphaPartyLive"
+              placeholder="#Sunoparty"
               className="w-full h-9 rounded-xl vm-input px-3 text-xs text-zinc-300"
             />
             <input

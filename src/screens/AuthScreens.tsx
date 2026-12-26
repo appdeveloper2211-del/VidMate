@@ -366,7 +366,7 @@ export const RegisterScreen: React.FC<AuthProps> = ({ onNavigate, onAuthenticate
               required
               value={contact}
               onChange={(e) => setContact(e.target.value)}
-              placeholder="email@alphapartylive.com"
+              placeholder="email@sunoparty.com"
               className="w-full h-11 rounded-full vm-input px-4 text-sm text-white placeholder:text-zinc-500"
             />
             <input

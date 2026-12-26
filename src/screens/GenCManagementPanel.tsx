@@ -409,7 +409,7 @@ export const GenCManagementPanel: React.FC<GenCManagementPanelProps> = ({
           </div>
         ) : (
           <>
-            {/* LENZO PARTY LIVE-STYLE AGENCY DIRECTORY & MANAGEMENT */}
+            {/* SUNOPARTY AGENCY DIRECTORY & MANAGEMENT */}
             {(subTab === 'agencies' || !canManage) && (
               <div className="space-y-2.5">
                 <div className="flex items-center gap-1.5">
