@@ -1124,7 +1124,7 @@ async function runTests() {
             uid: 'owner-uid-001',
             email: 'appdeveloper2211@gmail.com',
             emailVerified: true,
-            name: 'Sono Party Owner',
+            name: 'Sunoparty Owner',
           };
         }
         if (idToken === 'fb-owner-unverified') {
@@ -1363,7 +1363,7 @@ async function runTests() {
       const broadcastRes = await jsonFetch(adminBase, '/api/admin/notifications/send', {
         method: 'POST',
         token: ownerToken,
-        body: { targetMode: 'all', title: 'Platform Notice', message: 'Welcome to upgraded Sono Party Live!' },
+        body: { targetMode: 'all', title: 'Platform Notice', message: 'Welcome to upgraded Sunoparty!' },
       });
       assert.equal(broadcastRes.status, 201);
       assert.ok(broadcastRes.body.broadcast.sentCount >= 2);
@@ -1706,7 +1706,7 @@ async function runTests() {
         method: 'POST',
         token: gencT,
         body: {
-          name: 'Sono Royal Agency',
+          name: 'Sunoparty Royal Agency',
           region: 'Middle East',
           representativeName: 'Private Rep',
           representativeContact: '+971-50-000-0000',

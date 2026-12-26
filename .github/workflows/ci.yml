@@ -1,4 +1,4 @@
-name: Sono Party Live CI
+name: Sunoparty CI
 
 on:
   push:

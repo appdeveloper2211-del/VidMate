@@ -1,4 +1,4 @@
-name: Sono Party Live Android Play Store Release
+name: Sunoparty Android Play Store Release
 
 on:
   push:
@@ -24,7 +24,7 @@ concurrency:
 
 jobs:
   build-android:
-    name: Build Sono Party Live APK & Play Store AAB
+    name: Build Sunoparty APK & Play Store AAB
     runs-on: ubuntu-latest
     env:
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -196,7 +196,7 @@ jobs:
         if: always()
         run: |
           {
-            echo "## Sono Party Live Android Build Summary"
+            echo "## Sunoparty Android Build Summary"
             echo "- **Application ID**: \`com.vidmate.live\`"
             echo "- **Version Name**: \`${VIDMATE_VERSION_NAME:-1.0.0}\`"
             echo "- **Version Code**: \`${VIDMATE_VERSION_CODE:-1}\`"

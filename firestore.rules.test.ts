@@ -3,7 +3,7 @@ import fs from 'node:fs';
 
 /**
  * Security Rules Structural Verification Test Runner
- * Checks that all Dirty Dozen vectors & Sono Party Live policies are explicitly enforced in firestore.rules.
+ * Checks that all Dirty Dozen vectors & Sunoparty policies are explicitly enforced in firestore.rules.
  */
 const rulesText = fs.readFileSync(new URL('./firestore.rules', import.meta.url), 'utf8');
 
@@ -48,4 +48,4 @@ assert.ok(rulesText.includes('match /appConfig/{docId}'));
 assert.ok(rulesText.includes('match /storeItems/{itemId}'));
 assert.ok(rulesText.includes("'personalTheme'"));
 
-console.log('firestore.rules.test.ts: All Dirty Dozen & Sono Party Live invariants verified.');
+console.log('firestore.rules.test.ts: All Dirty Dozen & Sunoparty invariants verified.');

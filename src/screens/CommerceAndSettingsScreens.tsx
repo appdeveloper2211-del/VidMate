@@ -39,7 +39,7 @@ import {
   WalletTransaction,
 } from '../types';
 import {
-  SONO_PARTY_LOGO_SMALL_URL,
+  SUNOPARTY_LOGO_SMALL_URL,
   CoinIcon,
   CoinStackIcon,
   CrownIcon,
@@ -761,7 +761,7 @@ export const SettingsScreen: React.FC<{
     { id: 'chat', label: 'Chat Settings', icon: MessageSquare },
     { id: 'general', label: 'General', icon: Sliders },
     { id: 'help', label: 'Help & Support', icon: HelpCircle },
-    { id: 'about', label: 'About Sono Party Live', icon: Info },
+    { id: 'about', label: 'About Sunoparty', icon: Info },
   ];
 
   const notify = (msg: string) => {
@@ -917,15 +917,15 @@ export const SettingsScreen: React.FC<{
 
         <div className="pt-4 pb-2 flex flex-col items-center gap-1.5 opacity-90">
           <img
-            src={SONO_PARTY_LOGO_SMALL_URL}
-            alt="Sono Party Live"
+            src={SUNOPARTY_LOGO_SMALL_URL}
+            alt="Sunoparty"
             className="w-10 h-10 object-contain drop-shadow-[0_0_10px_rgba(168,85,247,0.5)]"
           />
           <div className="text-[11px] font-display font-bold tracking-wide text-slate-700 dark:text-zinc-300">
-            Sono Party Live
+            Sunoparty
           </div>
           <div className="text-[9px] font-semibold tracking-[0.22em] text-slate-500 dark:text-zinc-500">
-            SONO
+            SUNOPARTY
           </div>
         </div>
       </div>
@@ -1058,17 +1058,17 @@ export const SettingsScreen: React.FC<{
               </div>
             )}
 
-            {activeItem === 'About Sono Party Live' ? (
+            {activeItem === 'About Sunoparty' ? (
               <div className="vm-card rounded-2xl p-4 space-y-2 text-xs text-slate-600 dark:text-zinc-300">
                 <div className="flex items-center gap-3">
                   <img
-                    src={SONO_PARTY_LOGO_SMALL_URL}
-                    alt="Sono Party Live"
+                    src={SUNOPARTY_LOGO_SMALL_URL}
+                    alt="Sunoparty"
                     className="w-16 h-16 object-contain shrink-0 drop-shadow-[0_0_12px_rgba(168,85,247,0.55)]"
                   />
                   <div className="space-y-1">
                     <div className="text-sm font-display font-extrabold text-slate-900 dark:text-white">
-                      Sono Party Live
+                      Sunoparty
                     </div>
                     <p className="text-[11px] leading-relaxed">
                       Short Video, Live Streaming, Audio &amp; Party Rooms, Luxury Gifts, Store, Wallet &amp; VIP.
@@ -1077,23 +1077,23 @@ export const SettingsScreen: React.FC<{
                 </div>
                 <div className="flex items-center justify-between pt-2 border-t vm-divider text-[11px]">
                   <span className="text-slate-500 dark:text-zinc-400">Short Name</span>
-                  <span className="font-bold text-slate-900 dark:text-white">Sono</span>
+                  <span className="font-bold text-slate-900 dark:text-white">Sunoparty</span>
                 </div>
               </div>
             ) : activeItem === 'Help & Support' ? (
               <div className="vm-card rounded-2xl p-4 space-y-2 text-xs text-slate-600 dark:text-zinc-300">
                 <div className="flex items-center gap-3">
                   <img
-                    src={SONO_PARTY_LOGO_SMALL_URL}
-                    alt="Sono Party Live"
+                    src={SUNOPARTY_LOGO_SMALL_URL}
+                    alt="Sunoparty"
                     className="w-16 h-16 object-contain shrink-0 drop-shadow-[0_0_12px_rgba(168,85,247,0.55)]"
                   />
                   <div className="space-y-1">
                     <div className="text-sm font-display font-bold text-slate-900 dark:text-white">
-                      Sono Party Live Support
+                      Sunoparty Support
                     </div>
                     <p className="text-[11px] leading-relaxed">
-                      For account, wallet, live room, agency, or safety assistance, use the in-app Report button or contact the Sono Party Live support team.
+                      For account, wallet, live room, agency, or safety assistance, use the in-app Report button or contact the Sunoparty support team.
                     </p>
                   </div>
                 </div>

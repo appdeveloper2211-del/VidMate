@@ -1,7 +1,7 @@
 {
-  "name": "Sono Party Live",
-  "short_name": "Sono",
-  "description": "Sono Party Live — Short Video, Live Streaming, Audio & Party Rooms, Store & VIP.",
+  "name": "Sunoparty",
+  "short_name": "Sunoparty",
+  "description": "Sunoparty — Short Video, Live Streaming, Audio & Party Rooms, Store & VIP.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

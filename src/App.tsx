@@ -525,6 +525,7 @@ function VidMateAppContent() {
 
       const resolvedRealName =
         fsProfile?.name &&
+        fsProfile.name !== 'Sunoparty User' &&
         fsProfile.name !== 'Sono Party User' &&
         fsProfile.name !== 'Alpha Party User' &&
         fsProfile.name !== 'VidMate User'
@@ -538,6 +539,7 @@ function VidMateAppContent() {
       const srvNeedsNameUpgrade =
         Boolean(resolvedRealName) &&
         (!ownSrvProfile?.name ||
+          ownSrvProfile.name === 'Sunoparty User' ||
           ownSrvProfile.name === 'Sono Party User' ||
           ownSrvProfile.name === 'Alpha Party User' ||
           ownSrvProfile.name === 'VidMate User');
@@ -579,7 +581,7 @@ function VidMateAppContent() {
               ...EMPTY_USER_PROFILE,
               id: fbUser.uid,
               uid: fbUser.uid,
-              name: resolvedRealName || 'Sono Party Creator',
+              name: resolvedRealName || 'Sunoparty Creator',
               handle: `@user_${fbUser.uid.slice(-5)}`,
               avatar: resolvedRealAvatar || DEFAULT_AVATAR_SVG,
             }
@@ -1633,10 +1635,7 @@ function VidMateAppContent() {
             <div>
               <div className="font-display font-black text-3xl tracking-tight leading-none flex items-baseline gap-2 flex-wrap">
                 <span className="bg-gradient-to-b from-slate-900 via-slate-700 to-slate-500 dark:from-white dark:via-zinc-200 dark:to-zinc-400 bg-clip-text text-transparent">
-                  Sono Party
-                </span>
-                <span className="italic text-[var(--vm-primary-bright)] drop-shadow-[0_0_16px_var(--vm-glow)]">
-                  Live
+                  Sunoparty
                 </span>
               </div>
               <p className="mt-2 text-sm text-slate-600 dark:text-zinc-300 tracking-wide">
@@ -1676,7 +1675,7 @@ function VidMateAppContent() {
           <div className="vm-card rounded-2xl p-3.5 space-y-2.5">
             <div className="flex items-center justify-between">
               <span className="text-xs font-bold text-amber-700 dark:text-[#F5B82E]">
-                All Sono Party Live Screens
+                All Sunoparty Screens
               </span>
               <span className="text-[11px] text-slate-500 dark:text-zinc-400 font-mono-num">
                 Coins: {coins.toLocaleString()}

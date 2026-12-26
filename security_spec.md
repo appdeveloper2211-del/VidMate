@@ -1,4 +1,4 @@
-# Sono Party Live — Security Specification & Dirty Dozen Payload Spec
+# Sunoparty — Security Specification & Dirty Dozen Payload Spec
 
 ## 1. Core Data Invariants
 1. **Identity & Role Integrity**: No user may set `vipLevel > 1`, `verified: true`, or `role: 'HOST'` on another creator's stream or room. Document owner IDs (`uid`, `authorUid`, `hostUid`, `reporterUid`) are immutable after creation.

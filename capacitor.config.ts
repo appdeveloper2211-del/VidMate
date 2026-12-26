@@ -2,7 +2,7 @@ import type { CapacitorConfig } from '@capacitor/cli';
 
 const config: CapacitorConfig = {
   appId: 'com.vidmate.live',
-  appName: 'Sono Party Live',
+  appName: 'Sunoparty',
   webDir: 'dist',
   server: {
     androidScheme: 'https',

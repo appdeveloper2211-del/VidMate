@@ -32,8 +32,8 @@ import {
 import { GenCAgencyRecord, ScreenId, UserProfile, VideoPost } from '../types';
 import { DEFAULT_AVATAR_SVG } from '../data/mockData';
 import {
-  SONO_PARTY_LOGO_SMALL_URL,
-  SONO_PARTY_LOGO_URL,
+  SUNOPARTY_LOGO_SMALL_URL,
+  SUNOPARTY_LOGO_URL,
   VerifiedBadge,
   CrownIcon,
 } from '../components/VidMateBrand';
@@ -208,8 +208,8 @@ export const HomeFeedScreen: React.FC<HomeFeedProps> = ({
       <header className="relative z-20 flex items-center justify-between gap-1 px-2 pt-3 pb-2 bg-gradient-to-b from-black/80 via-black/45 to-transparent">
         <div className="flex items-center gap-1 shrink-0">
           <img
-            src={SONO_PARTY_LOGO_SMALL_URL}
-            alt="Sono Party Live"
+            src={SUNOPARTY_LOGO_SMALL_URL}
+            alt="Sunoparty"
             className="w-6 h-6 object-contain shrink-0 drop-shadow-[0_0_6px_rgba(168,85,247,0.6)]"
           />
           <button
@@ -458,8 +458,8 @@ export const HomeFeedScreen: React.FC<HomeFeedProps> = ({
       ) : !video ? (
         <div className="flex-1 flex flex-col items-center justify-center px-6 text-center space-y-3">
           <img
-            src={SONO_PARTY_LOGO_URL}
-            alt="Sono Party Live"
+            src={SUNOPARTY_LOGO_URL}
+            alt="Sunoparty"
             className="w-24 h-24 object-contain drop-shadow-[0_0_20px_rgba(168,85,247,0.55)]"
           />
           <h2 className="text-base font-display font-bold text-white">
@@ -1393,7 +1393,7 @@ export const CreateVideoScreen: React.FC<CreateVideoProps> = ({
         const mime = recorder.mimeType || 'video/webm';
         const blob = new Blob(recordedChunksRef.current, { type: mime });
         if (blob.size > 0) {
-          const file = new File([blob], `sono-party-${Date.now()}.webm`, { type: mime });
+          const file = new File([blob], `sunoparty-${Date.now()}.webm`, { type: mime });
           setVideoFile(file);
           setVideoPreviewUrl(URL.createObjectURL(blob));
           stopCreateCamera();
@@ -1442,8 +1442,8 @@ export const CreateVideoScreen: React.FC<CreateVideoProps> = ({
         }
       }
       await onPublishVideo({
-        caption: caption.trim() || 'New Sono Party Clip',
-        hashtags: hashtags.trim() || '#SonoPartyLive',
+        caption: caption.trim() || 'New Sunoparty Clip',
+        hashtags: hashtags.trim() || '#Sunoparty',
         sound: sound.trim() || 'Original Sound',
         videoUrl: finalVideoUrl || undefined,
         poster: posterPreviewUrl || user.avatar || DEFAULT_AVATAR_SVG,
